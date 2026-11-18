@@ -27,6 +27,17 @@ os.environ.setdefault('KIVY_NO_ARGS', '1')
 
 from kivy.config import Config
 Config.set('graphics', 'maxfps', '0')   # рендер на частоте монитора (vsync)
+from kivy.core.window import Window
+from kivy.utils import platform
+
+
+def _sc(v):
+    base = max(1.0, Window.height / 720.0)
+    if platform == 'android':
+        base *= 1.5
+    return v * base
+
+
 # Красные кружки-отпечатки от ПКМ -- это эмуляция мультитача от мышиного
 # провайдера Kivy. Отключаем её: multitouch_on_demand, т.е. точки появятся
 # только если ПКМ держать (и тогда Kivy сам их спрячет), а не на каждый клик.
@@ -85,13 +96,13 @@ TRACK_DURATION_OVERRIDE = {
 DEFAULT_AUDIO_OFFSET = 0.05   # подстройка синхрона звука на лету, с
 
 # --- подброс сфер <как в Fruit Ninja> -----------------------------------------
-TOSS_G = 1500.0         # гравитация подброса (ДО бита), px/с²
-TOSS_G_DOWN = 375.0     # гравитация ПОСЛЕ бита: падение вниз за экран
+TOSS_G = _sc(1500.0)         # гравитация подброса (ДО бита), px/с²
+TOSS_G_DOWN = _sc(375.0)     # гравитация ПОСЛЕ бита: падение вниз за экран
                         # вдвое медленнее (TOSS_G/4)
 TOSS_PEAK = 0.56        # пик полёта: доля высоты экрана (чуть выше центра)
-TOSS_PEAK_JITTER = 45.0 # разброс высоты пика, px
-TOSS_LAUNCH_Y = -90.0   # старт ниже нижнего края экрана, px
-TOSS_X_MIN = 90.0       # отступ от боковых краёв экрана, px
+TOSS_PEAK_JITTER = _sc(45.0) # разброс высоты пика, px
+TOSS_LAUNCH_Y = _sc(-90.0)   # старт ниже нижнего края экрана, px
+TOSS_X_MIN = _sc(90.0)       # отступ от боковых краёв экрана, px
 CULL_MARGIN = 100.0     # +/-100 px за краем экрана: шар жив и РЕЖЕТСЯ, пока
                         # не ушёл дальше -- ни мёртвых зон, ни ранней цензуры
 TOSS_SIDE = 0.10        # вылет из нижнего угла: доля ширины от края
@@ -114,9 +125,9 @@ TOP_SPEED_K = 0.5       # скорость падения сверху вниз 
 TOP_G_K = TOP_SPEED_K * TOP_SPEED_K   # 0.25 -- множитель гравитации режима top
 DENSITY_START = 0.55    # в начале играем ~55% нот (шаров меньше)
 DENSITY_FULL_AT = 0.40  # к этому прогрессу плотность = 100%
-TOP_LAUNCH_MARGIN = 110.0   # старт сверху: насколько выше края экрана, px
-SPHERE_R = 22.5         # честный радиус: хитбокс = видимый диск сферы
-HB_STEP = 5.0           # плотность хитбоксов: сэмпл пути каждые 5 px
+TOP_LAUNCH_MARGIN = _sc(110.0)   # старт сверху: насколько выше края экрана, px
+SPHERE_R = _sc(22.5)         # честный радиус: хитбокс = видимый диск сферы
+HB_STEP = _sc(5.0)           # плотность хитбоксов: сэмпл пути каждые 5 px
 SUB_HZ = 200.0          # частота логики РЕЗА: подшаги внутри кадра, Гц
 SUB_MAX = 8             # предел подшагов за кадр (защита от просадок fps)
 HIT_WIN_300 = 0.06      # окно <ровно в бит> -- эффект мощнее, с
@@ -141,8 +152,8 @@ PERFECT_RGB = (0.35, 1.00, 0.55)   # зелёный неон
 # --- INCREDIBLE: бар из 5 ячеек набирается PERFECT-ами --------------------
 PERFECT_BAR_N = 5         # ячеек в полоске: по одной за каждый PERFECT
 PERFECT_BAR_W = 0.60      # длина полоски: доля ширины экрана (по центру)
-PERFECT_BAR_H = 14.0      # высота ячейки; радиус стадиона = половина высоты
-PERFECT_BAR_MARGIN = 26.0  # отступ от верхнего края экрана, px
+PERFECT_BAR_H = _sc(14.0)      # высота ячейки; радиус стадиона = половина высоты
+PERFECT_BAR_MARGIN = _sc(26.0)  # отступ от верхнего края экрана, px
 PERFECT_BAR_GAP = 0.012   # зазор между ячейками (доля длины полоски)
 INCREDIBLE_TEXT = 'INCREDIBLE!'
 INCREDIBLE_T = 10.0       # длительность усиленного режима, с
@@ -151,17 +162,17 @@ INCREDIBLE_K = 1.0        # радиус среза в INCREDIBLE = БАЗОВЫ
                           # не хитбокс, а <сварку>: её искры режут сферы)
 
 # --- ПАУЗА: окно паузы по Esc ------------------------------------------------
-PAUSE_W = 400.0           # ширина плашки паузы, px (фиксированная)
-PAUSE_H = 430.0           # высота плашки паузы, px (крупный заголовок + 4 кнопки)
-PAUSE_BTN_H = 54.0        # высота кнопки паузы, px (size_hint_y=None)
-PAUSE_BTN_GAP = 16.0      # зазор между кнопками, px
+PAUSE_W = _sc(400.0)           # ширина плашки паузы, px (фиксированная)
+PAUSE_H = _sc(430.0)           # высота плашки паузы, px (крупный заголовок + 4 кнопки)
+PAUSE_BTN_H = _sc(54.0)        # высота кнопки паузы, px (size_hint_y=None)
+PAUSE_BTN_GAP = _sc(16.0)      # зазор между кнопками, px
 PAUSE_VOL_STEP = 0.1      # шаг громкости в панели <Звук> паузы (как в меню)
 
 # --- ОЧКИ: счёт ТОЛЬКО сверху ------------------------------------------------
 SCORE_PER_CUT = 10        # очков за каждую разрезанную фигуру
-SCORE_FONT = 35           # кегль счёта на верхнем краю (компактный неон)
+SCORE_FONT = _sc(35)           # кегль счёта на верхнем краю (компактный неон)
 SCORE_RGB = (0.0, 0.75, 1.0)   # счёт — неоновый голубой/лазерный
-SCORE_MARGIN = 26.0       # отступ счёта от левого/верхнего края, px
+SCORE_MARGIN = _sc(26.0)       # отступ счёта от левого/верхнего края, px
 
 # --- КОНЦОВКА: общий счёт на весь экран + фанфары ---------------------------
 FANFARE_SHOTS = 6         # залпов фанфар подряд
@@ -638,10 +649,10 @@ class BevelLabel(Widget):
     """
 
     scale = NumericProperty(1.0)
-    font_size = NumericProperty(60.0)   # фиксированный большой кегль
+    font_size = NumericProperty(_sc(60.0))   # фиксированный большой кегль
     neon_color = ListProperty([1.0, 1.0, 1.0])
 
-    def __init__(self, text='', rgb=(1.0, 1.0, 1.0), font=60,
+    def __init__(self, text='', rgb=(1.0, 1.0, 1.0), font=_sc(60),
                  bold=True, italic=True, glow=True, **kwargs):
         super().__init__(**kwargs)
         # Холст заменяем на RenderContext со своим фрагментным шейдером.
@@ -933,9 +944,9 @@ class PauseMenu(FloatLayout):
                                              radius=[16.0, 16.0, 16.0, 16.0])
             # яркая неоновая линия вплотную к чёрной панели
             Color(*PERFECT_RGB, 1.0)
-            self._border = Line(width=2, rounded_rectangle=(
+            self._border = Line(width=_sc(2), rounded_rectangle=(
                 self._panel.x, self._panel.y,
-                self._panel.width, self._panel.height, 16.0))
+                self._panel.width, self._panel.height, _sc(16.0)))
         self._panel.bind(pos=self._sync_border, size=self._sync_border)
         self.add_widget(self._panel)
         self.show_main()
@@ -956,7 +967,7 @@ class PauseMenu(FloatLayout):
             self._panel.x, self._panel.y,
             self._panel.width, self._panel.height, 16.0)
 
-    def _mk(self, text, cb, font=24):
+    def _mk(self, text, cb, font=_sc(24)):
         """Неоновая кнопка: ЗАГЛАВНЫЕ + bold + italic, цвет неон-голубой.
 
         Отклик нажатия: краткое гашение альфа-канала (1.0 -> 0.45),
@@ -977,7 +988,7 @@ class PauseMenu(FloatLayout):
         """Слой 1: огромный белый заголовок ПАУЗА + 4 неоновые кнопки."""
         self._panel.clear_widgets()
         self._panel.add_widget(Label(text='ПАУЗА', size_hint=(1, None),
-                                     height=64, font_size=52,
+                                     height=_sc(64), font_size=_sc(52),
                                      bold=True, italic=True,
                                      color=(1, 1, 1, 1)))
         self._panel.add_widget(self._mk('ПРОДОЛЖИТЬ', self.on_resume))
@@ -990,7 +1001,7 @@ class PauseMenu(FloatLayout):
         self._panel.clear_widgets()
         self._vol_lbl = Label(text='ГРОМКОСТЬ: %d%%'
                               % round(self._on_volume_get() * 100),
-                              size_hint=(1, None), height=64, font_size=32,
+                              size_hint=(1, None), height=_sc(64), font_size=_sc(32),
                               bold=True, italic=True,
                               color=COL_NEON_CYAN)
         self._panel.add_widget(self._vol_lbl)
@@ -1022,8 +1033,8 @@ class PauseMenu(FloatLayout):
 
         self._vol_lbl = Label(
             text='ГРОМКОСТЬ: %d%%' % round(vol * 100),
-            size_hint=(1, None), height=64,
-            font_size=32, bold=True, italic=True,
+            size_hint=(1, None), height=_sc(64),
+            font_size=_sc(32), bold=True, italic=True,
             color=COL_NEON_CYAN,
             pos_hint={'center_x': 0.5, 'center_y': 0.72},
         )
@@ -1031,7 +1042,7 @@ class PauseMenu(FloatLayout):
 
         slider = Slider(
             min=0, max=1, value=vol,
-            size_hint=(0.85, None), height=44,
+            size_hint=(0.85, None), height=_sc(44),
             pos_hint={'center_x': 0.5, 'center_y': 0.63},
         )
 
@@ -1050,7 +1061,7 @@ class PauseMenu(FloatLayout):
         vib_enabled = bool(self._on_vibration_get())
         self._vib_lbl = Label(
             text='Вибрация: %s' % ('ON' if vib_enabled else 'OFF'),
-            font_size=18, size_hint=(None, None), size=(220, 28),
+            font_size=_sc(18), size_hint=(None, None), size=(_sc(220), _sc(28)),
             color=COL_NEON_CYAN,
             pos_hint={'center_x': 0.5, 'center_y': 0.50},
         )
@@ -1066,7 +1077,7 @@ class PauseMenu(FloatLayout):
 
         vib_switch = Switch(
             active=vib_enabled,
-            size_hint=(None, None), size=(66, 34),
+            size_hint=(None, None), size=(_sc(66), _sc(34)),
             pos_hint={'center_x': 0.5, 'center_y': 0.42},
         )
         vib_switch.bind(active=_on_vib)
@@ -2014,7 +2025,7 @@ class GameWidget(FloatLayout):
             # цветом этой сбитой сферы окрасится и надпись PERFECT!
             self._perfect(px, py, col)
 
-    def float_text(self, text, x, y, rgb=None, font=40, life=None,
+    def float_text(self, text, x, y, rgb=None, font=_sc(40), life=None,
                    anchor='center', bold=True):
         """Плавающая надпись в точке (x, y) игрового поля -- универсальный хелпер.
 
@@ -2102,7 +2113,7 @@ class GameWidget(FloatLayout):
         # реза). Позицию виджета держим в точке среза через center= в float_text();
         # шейдерный слой отрисовывается относительно self.pos автоматически.
         lbl = self.float_text(PERFECT_TEXT, cx, cy,
-                              rgb=self.last_perfect_color, font=35,
+                              rgb=self.last_perfect_color, font=_sc(35),
                               life=PERFECT_TEXT_T, anchor='center')
         # «удар в экран»: аккуратный всплеск масштаба 1.0 -> 1.15 -> 1.0 за 0.08 с,
         # затем плавное затухание opacity 1.0 -> 0.0 ровно к концу life=PERFECT_TEXT_T
@@ -2589,13 +2600,13 @@ class GameWidget(FloatLayout):
             self._end_lbls.append(lbl)
             return lbl
 
-        _mk('ФИНИШ', 110.0, 44, SCORE_RGB)
-        _mk('%d ОЧКОВ' % self._score, 40.0, 64, PERFECT_RGB)
+        _mk('ФИНИШ', 110.0, _sc(44), SCORE_RGB)
+        _mk('%d ОЧКОВ' % self._score, 40.0, _sc(64), PERFECT_RGB)
         _mk('лучшая серия x%d   фигур: %d   miss: %d'
             % (self._best_combo, int(self._score // SCORE_PER_CUT),
                self._nmiss),
-            -30.0, 24, (0.78, 0.88, 1.00))
-        _mk('клик -- сыграть ещё раз      Esc -- в меню', -90.0, 22,
+            -30.0, _sc(24), (0.78, 0.88, 1.00))
+        _mk('клик -- сыграть ещё раз      Esc -- в меню', -90.0, _sc(22),
             (0.58, 0.70, 0.88))
         self._fanfare(cx, cy)
         print('[END] общий счёт: %d очков | лучшая серия x%d | фигур: %d | '

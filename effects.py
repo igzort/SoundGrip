@@ -53,6 +53,15 @@ from kivy.graphics.opengl import (
     GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_SRC_ALPHA, glBlendFunc)
 from kivy.uix.widget import Widget
 from kivy.uix.floatlayout import FloatLayout
+from kivy.core.window import Window
+from kivy.utils import platform
+
+
+def _sc(v):
+    base = max(1.0, Window.height / 720.0)
+    if platform == 'android':
+        base *= 1.5
+    return v * base
 
 
 def _hue_rgb(h):
@@ -841,8 +850,8 @@ WATER_QUAD_K = 1.39      # полуквад водяного пузыря: half 
                          # этом средний радиус контура = r хитбокса
 
 # --- осколки кубика на полу (половинки сферы пола не имеют: летят вниз) ---
-FLOOR_MARGIN = 8.0       # линия пола: px над нижним краем окна
-DEBRIS_G = 380.0         # падение осколков (вдвое ленивее прежних 760/900)
+FLOOR_MARGIN = _sc(8.0)       # линия пола: px над нижним краем окна
+DEBRIS_G = _sc(380.0)         # падение осколков (вдвое ленивее прежних 760/900)
 # запас на полёт клеток к полу: пол сбрасывает жизнь в REST_LIFE при касании
 DEBRIS_FLY_LIFE = (4.0, 4.0)
 REST_HOLD = 2.0          # сек: осколок ЛЕЖИТ на полу с полной яркостью
@@ -890,7 +899,7 @@ HALF_SPIN = (0.6, 1.1)  # рад/с: небольшое вращение пол�
 
 # Опорный радиус фигуры: зеркалит main.SPHERE_R. Эффекты разреза нормируются
 # по нему, поэтому смена SPHERE_R не сжимает и не растягивает разлёт/искры.
-FIG_R = 22.5
+FIG_R = _sc(22.5)
 PERFECT_RING_T = 2.6    # кольцо «PERFECT»: не меньше 2 с уходит за края экрана
 # --- «сварка» (бенгальский огонь) на конце следа в режиме INCREDIBLE ---------
 WELD_TRIP = 3.0 * 2.0 * FIG_R   # 135 px: искры летят на 3 диаметра сферы
@@ -1029,7 +1038,7 @@ class ParticleFx(FloatLayout):
     # --- спавн частиц -------------------------------------------------------
 
     def _spawn(self, count, x, y, *, speed=(100.0, 400.0), ang0=None,
-               spread=2 * math.pi, life=(0.3, 0.8), size=(3.0, 6.0),
+               spread=2 * math.pi, life=(0.3, 0.8), size=(_sc(3.0), _sc(6.0)),
                elong=(1.0, 1.0), color=(1.0, 1.0, 1.0), strength=1.0,
                damp=(0.92, 0.96), gravity=0.0, shape=SHAPE_DROP,
                spin=0.0, follow_vel=0, wobble=0.0, fade_in=0.0, ramp=0.0,
@@ -1056,6 +1065,7 @@ class ParticleFx(FloatLayout):
         self._pos[idx, 0] = np.broadcast_to(np.asarray(x, np.float32),
                                             (count,))
         self._pos[idx, 1] = np.broadcast_to(np.asarray(y, np.float32),
+
                                           (count,))
         self._z[idx] = np.broadcast_to(np.asarray(z, np.float32),
                                        (count,))           # персональная глубина
@@ -1136,11 +1146,11 @@ class ParticleFx(FloatLayout):
         sz = 30.0 + 46.0 * power * s
         # объёмная сфера-звезда: ядро + glow + протуберанцы
         self._spawn(1, x, y, speed=(0.0, 0.0), life=(0.32, 0.55),
-                    size=(sz, sz + 12.0), elong=(1.0, 1.0),
+                    size=(sz, sz + _sc(12.0)), elong=(1.0, 1.0),
                     color=color, strength=1.7, damp=(0.88, 0.94),
                     gravity=0.0, shape=SHAPE_STAR, follow_vel=1)
         # тонкое кольцо ударной волны для импульса такта
-        self._add_ring(x, y, r_max=36.0 + 116.0 * power * s, dur=0.45,
+        self._add_ring(x, y, r_max=_sc(36.0) + _sc(116.0) * power * s, dur=0.45,
                        th0=8.0, th1=4.0, color=color, alpha=0.8)
 
     def emit_snare(self, x, y, power=1.0, color=None):
@@ -1149,13 +1159,13 @@ class ParticleFx(FloatLayout):
         s = 1.05 * self._FREQ_SCALE
         if power > 0.0:
             self._spawn(1, x, y, speed=(0.0, 0.0), life=(0.08, 0.15),
-                        size=(13.0 * power * s, 20.0 * power * s),
+                        size=(_sc(13.0) * power * s, _sc(20.0) * power * s),
                         color=color, strength=1.4, shape=SHAPE_FLASH)
-        self._add_ring(x, y, r_max=24.0 + 95.0 * power * s, dur=0.33,
+        self._add_ring(x, y, r_max=_sc(24.0) + _sc(95.0) * power * s, dur=0.33,
                        th0=6.0, th1=14.0, color=color, alpha=0.72)
         self._spawn(int(12 * power), x, y,
                     speed=(85.0, 500.0 * power * s),
-                    life=(0.10, 0.27), size=(1.5, 3.6), elong=(1.2, 1.9),
+                    life=(0.10, 0.27), size=(_sc(1.5), _sc(3.6)), elong=(1.2, 1.9),
                     color=color, strength=1.05, damp=(0.88, 0.94),
                     gravity=0.0, shape=SHAPE_SPARK, follow_vel=1)
 
@@ -1166,11 +1176,11 @@ class ParticleFx(FloatLayout):
         base = random.uniform(0.0, 2 * math.pi)
         self._spawn(int(6 * power), x, y, speed=(0.0, 0.0),
                     ang0=base, spread=0.0, life=(0.12, 0.26),
-                    size=(2.0, 4.0), elong=(6.0, 15.0 * power * s),
+                    size=(_sc(2.0), _sc(4.0)), elong=(6.0, 15.0 * power * s),
                     color=color, strength=1.15, shape=SHAPE_BEAM)
         self._spawn(int(8 * power), x, y,
                     speed=(130.0, 820.0 * power * s),
-                    life=(0.08, 0.22), size=(1.1, 2.8), elong=(1.1, 1.5),
+                    life=(0.08, 0.22), size=(_sc(1.1), _sc(2.8)), elong=(1.1, 1.5),
                     color=color, strength=1.05, damp=(0.90, 0.96),
                     gravity=0.0, shape=SHAPE_SPARK, follow_vel=1)
 
@@ -1187,18 +1197,18 @@ class ParticleFx(FloatLayout):
         s = self._FREQ_SCALE
         # мгновенная вспышка в точке реза
         self._spawn(1, x, y, speed=(0.0, 0.0), life=(0.07, 0.11),
-                    size=(13.0 + 12.0 * power * s, 20.0 + 14.0 * power * s),
+                    size=(_sc(13.0) + _sc(12.0) * power * s, _sc(20.0) + _sc(14.0) * power * s),
                     color=(1.0, 1.0, 1.0), strength=1.3, shape=SHAPE_FLASH)
         # кольцо: расширяется и пропадает — как в Genesis
         self._add_ring(x, y,
-                       r_max=(70.0 + 130.0 * power) * s, dur=0.45,
+                       r_max=(_sc(70.0) + _sc(130.0) * power) * s, dur=0.45,
                        th0=7.0, th1=2.0, color=color, alpha=0.9)
         # ИСКРЫ: радиальный веер из точки реза, слегка падают (гравитация),
         # чтобы разлёт читался «взрывом», а не статичным салютом
         rboost = 1.0 if not radius else min(1.5, max(0.6, radius / FIG_R))
         self._spawn(int(10 + 14 * power * s * rboost), x, y,
                     speed=(160.0, 720.0 * (0.7 + 0.6 * power) * s),
-                    life=(0.18, 0.45), size=(1.3, 3.0), elong=(1.4, 2.4),
+                    life=(0.18, 0.45), size=(_sc(1.3), _sc(3.0)), elong=(1.4, 2.4),
                     color=color, strength=1.15, damp=(0.90, 0.95),
                     gravity=420.0, shape=SHAPE_SPARK, follow_vel=0)
         # горячее белое ядро: короткие быстрые искры строго из центра
@@ -1294,7 +1304,7 @@ class ParticleFx(FloatLayout):
         s = self._FREQ_SCALE
         # вспышка + кольцо Genesis — как при разрезе сферы
         self._spawn(1, x, y, speed=(0.0, 0.0), life=(0.07, 0.11),
-                    size=(13.0 + 12.0 * power * s, 20.0 + 14.0 * power * s),
+                    size=(_sc(13.0) + _sc(12.0) * power * s, _sc(20.0) + _sc(14.0) * power * s),
                     color=(1.0, 1.0, 1.0), strength=1.3, shape=SHAPE_FLASH,
                     z=-1.0)
         self._add_ring(x, y, r_max=(70.0 + 130.0 * power) * s, dur=0.45,
@@ -1492,7 +1502,7 @@ class ParticleFx(FloatLayout):
     def _view_h(self):
         return max(self.height, 1.0)
 
-    def add_trail(self, x1, y1, x2, y2, width=9.0, life=(0.10, 0.16),
+    def add_trail(self, x1, y1, x2, y2, width=_sc(9.0), life=(0.10, 0.16),
                   tip=None):
         """Метеорный след курсора — как разрез в Genesis (space_effect3):
         белое неоновое ядро + циановый слой + изумрудно-циановая аура.
@@ -1561,7 +1571,7 @@ class ParticleFx(FloatLayout):
 
     # --- osu!-таргеты (SDF-фигуры, approach-круг) -------------------------
 
-    def spawn_target(self, x, y, kind='cube', deadline=1.0, radius=38.0,
+    def spawn_target(self, x, y, kind='cube', deadline=1.0, radius=_sc(38.0),
                      audio_time=0.0, color=None):
         """Создать таргет в свободном слоте. Возвращает idx (или None)."""
         for i in range(self.MAX_TARGETS):

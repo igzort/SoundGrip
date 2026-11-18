@@ -20,10 +20,18 @@ from kivy.uix.slider import Slider
 from kivy.uix.switch import Switch
 from kivy.uix.label import Label
 from kivy.app import App
+from kivy.utils import platform
 
 import math
 import random
 import tracks as tracklib
+
+def _sc(v):
+    """Масштабировать размер под высоту окна (эталон ПК = 720.0)."""
+    base = max(1.0, Window.height / 720.0)
+    if platform == 'android':
+        base *= 1.5
+    return v * base
 
 KEY_ENTER = (13, 271)
 KEY_ESC = 27
@@ -64,7 +72,7 @@ class MenuItem(Widget):
 
     # ------------------------------------------------------------------ #
     def _build(self):
-        cl = CoreLabel(text=self.text, font_size=20, bold=True)
+        cl = CoreLabel(text=self.text, font_size=_sc(20), bold=True)
         cl.refresh()
         self._texture = cl.texture
         self.size = cl.texture.size
@@ -115,8 +123,8 @@ class MenuItem(Widget):
 
             # --- неоновый чекбокс-квадрат справа ---
             if self._fx_kind is not None:
-                bs = 22.0
-                bx = self.pos[0] + self.size[0] + 14.0
+                bs = _sc(22.0)
+                bx = self.pos[0] + self.size[0] + _sc(14.0)
                 by = self.pos[1] + (self.size[1] - bs) * 0.5
 
                 if self._fx_active:
@@ -128,10 +136,10 @@ class MenuItem(Widget):
                     Rectangle(pos=(bx, by), size=(bs, bs))
                 else:
                     Color(*COL_NEON_SUBTLE)
-                    Line(points=[bx, by, bx + bs, by], width=1.5)
-                    Line(points=[bx + bs, by, bx + bs, by + bs], width=1.5)
-                    Line(points=[bx + bs, by + bs, bx, by + bs], width=1.5)
-                    Line(points=[bx, by + bs, bx, by], width=1.5)
+                    Line(points=[bx, by, bx + bs, by], width=_sc(1.5))
+                    Line(points=[bx + bs, by, bx + bs, by + bs], width=_sc(1.5))
+                    Line(points=[bx + bs, by + bs, bx, by + bs], width=_sc(1.5))
+                    Line(points=[bx, by + bs, bx, by], width=_sc(1.5))
 
 
 class MenuWidget(FloatLayout):
@@ -172,7 +180,7 @@ class MenuWidget(FloatLayout):
         # --- виртуальные часы для неоновой пульсации заголовка ---
         self._fx_clock = 0.0
         # --- крупный заголовок игры "SOUNDGRIP" (верх экрана) ---
-        self._title_cl = CoreLabel(text='SOUNDGRIP', font_size=54, bold=True)
+        self._title_cl = CoreLabel(text='SOUNDGRIP', font_size=_sc(54), bold=True)
         self._title_cl.refresh()
         self._title_tex = self._title_cl.texture
         self._title_size = self._title_tex.size
@@ -191,7 +199,7 @@ class MenuWidget(FloatLayout):
             self.menu_stars.append({
                 'x': random.uniform(0, Window.width),
                 'y': random.uniform(0, Window.height),
-                'size': random.uniform(3.5, 6.0),
+                'size': random.uniform(_sc(3.5), _sc(6.0)),
                 'speed': random.uniform(2.0, 8.0),
                 'color': random.choice([
                     (0.4, 0.9, 1.0, 0.6),   # мягкий бирюзовый
@@ -296,7 +304,7 @@ class MenuWidget(FloatLayout):
             self.status = self._track_status()
 
         # --- создаём пункты ---
-        start_y = Window.height * 0.5 + (len(self._rows) * 24)
+        start_y = Window.height * 0.5 + (len(self._rows) * _sc(24))
         for i, row in enumerate(self._rows):
             text = row[0]
             action = row[1]
@@ -311,7 +319,7 @@ class MenuWidget(FloatLayout):
                 # кнопку «Назад» опускаем вниз, под слайдер и тумблер вибрации
                 y = Window.height * 0.18
             else:
-                y = start_y - i * 56
+                y = start_y - i * _sc(56)
             mi.pos = (x, y)
             mi._redraw()
             self._items.append(mi)
@@ -413,7 +421,7 @@ class MenuWidget(FloatLayout):
         # --- горизонтальный слайдер громкости 0..1 ---
         self.volume_slider = Slider(
             min=0, max=1, value=self.volume,
-            size_hint=(0.85, None), height=44,
+            size_hint=(0.85, None), height=_sc(44),
             pos_hint={'center_x': 0.5, 'center_y': 0.70},
         )
         self.volume_slider.bind(value=self._on_volume_slider)
@@ -422,8 +430,8 @@ class MenuWidget(FloatLayout):
         # --- текущее значение громкости ---
         self.vol_lbl = Label(
             text='Громкость: %d%%' % round(self.volume * 100),
-            font_size=18,
-            size_hint=(None, None), size=(220, 28),
+            font_size=_sc(18),
+            size_hint=(None, None), size=(_sc(220), _sc(28)),
             pos_hint={'center_x': 0.5, 'center_y': 0.63},
         )
         self.add_widget(self.vol_lbl)
@@ -433,15 +441,15 @@ class MenuWidget(FloatLayout):
         vib_enabled = bool(getattr(app, 'vibration_enabled', True))
         self.vib_lbl = Label(
             text='Вибрация: %s' % ('ON' if vib_enabled else 'OFF'),
-            font_size=18,
-            size_hint=(None, None), size=(220, 28),
+            font_size=_sc(18),
+            size_hint=(None, None), size=(_sc(220), _sc(28)),
             pos_hint={'center_x': 0.5, 'center_y': 0.50},
         )
         self.add_widget(self.vib_lbl)
 
         self.vib_switch = Switch(
             active=vib_enabled,
-            size_hint=(None, None), size=(66, 34),
+            size_hint=(None, None), size=(_sc(66), _sc(34)),
             pos_hint={'center_x': 0.5, 'center_y': 0.42},
         )
         self.vib_switch.bind(active=self._on_vib_switch)
