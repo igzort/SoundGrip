@@ -1379,6 +1379,25 @@ class GameWidget(FloatLayout):
         print('[SoundGrip] трек: %s | нот: %d | %.0f с'
               % (self.track_title, len(self._map_notes),
                  float(self.map_data.get('duration') or 0.0)))
+        # --- НАДЁЖНАЯ ДЛИТЕЛЬНОСТЬ ТРЕКА (финиш не «плывёт» на Android) ---
+        # На Android SoundLoader.length часто возвращает 0 / -1 / обрезанное
+        # значение, поэтому длительность раунда считаем как максимум из трёх
+        # источников: адекватной длины звука, времени последней ноты + запас
+        # 2.0 с и длительности из JSON-карты.
+        map_dur = float(self.map_data.get('duration') or 0.0)
+        sound_dur = float(self.real_duration) if self.real_duration and self.real_duration > 0 else 0.0
+        max_note_t = 0.0
+        if self._map_notes:
+            try:
+                max_note_t = max(float(n.get('t', 0.0)) for n in self._map_notes)
+            except Exception:                       # noqa: BLE001
+                max_note_t = 0.0
+        # sound.length на Android не надёжен: доверяем только если не короче
+        # времени последней ноты (иначе трек явно недозагружен / бит).
+        audio_dur = sound_dur if (sound_dur > 0 and sound_dur >= max_note_t * 0.9) else 0.0
+        self.track_duration = max(audio_dur, max_note_t + 2.0, map_dur)
+        print('[SoundGrip] track_duration=%.1f (sound=%.1f, max_note=%.1f, map=%.1f)'
+              % (self.track_duration, sound_dur, max_note_t, map_dur))
 
     def set_volume(self, v):
         """Громкость музыки (0..1) -- из пункта меню <Звук> / панели паузы."""
@@ -1815,7 +1834,9 @@ class GameWidget(FloatLayout):
             side = random.choice((-1.0, 1.0))
             ax = w * 0.5 + random.uniform(-60.0, 60.0)
             launch_y = TOSS_LAUNCH_Y
-            rise = math.sqrt(max(0.05, 2.0 * (ay - launch_y) / TOSS_G))
+            g_up = TOSS_G * TOP_G_K
+            g_down = TOSS_G_DOWN * TOP_G_K
+            rise = math.sqrt(max(0.05, 2.0 * (ay - launch_y) / g_up))
             # горизонтальная скорость -15% (SIDE_SPEED_K): дуга идёт медленнее,
             # но апекс по-прежнему РОВНО в бит -- ритм не меняется
             vx = side * (w * TOSS_TRAVEL * SIDE_SPEED_K) / (2.0 * rise)
@@ -2428,15 +2449,19 @@ class GameWidget(FloatLayout):
         self.fx.set_stars(stars)
 
         # конец трека: музыка доиграла -> ФИНАЛЬНЫЙ СЧЁТ
-        duration = float(self.map_data.get('duration') or 0.0)
+        duration = float(getattr(self, 'track_duration', 0.0) or 0.0)
         duration = TRACK_DURATION_OVERRIDE.get(self.map_name, duration)
-        # Финиш по времени: игровой таймер превысил длину трека.
-        audio_done = False
-        if duration > 0 and now > duration - 0.5:
-            audio_done = True
-        if self.state == 'playing' and duration > 0 and audio_done:
-            self.state = 'ended'
-            self._finish()
+        # Надёжный финиш только по игровому таймеру (+ запас 1.0 с) и после
+        # того, как все ноты карты появились и ушли с экрана. На Android
+        # звуковой плеер может кратковременно отдавать state=='stop' /
+        # неточный get_pos() задолго до реального конца песни — не доверяем
+        # одному только флагам аудио.
+        if self.state == 'playing' and duration > 0:
+            all_notes_spawned = self.note_pointer >= len(self.level_notes)
+            screen_clear = not self._active
+            if now >= duration + 1.0 and all_notes_spawned and screen_clear:
+                self.state = 'ended'
+                self._finish()
 
         if self.state == 'effects':
             self._effects_autoslice(now)     # превью: фигуры тают сами
@@ -2471,6 +2496,13 @@ class GameWidget(FloatLayout):
         # активный тип: переданный kind, иначе 'star' (первая строка меню)
         self._fx_kind = kind if kind in ('star', 'cube', 'water') else 'star'
         self._force_figure = self._fx_kind
+        # При первом входе окно ещё может не иметь реального размера
+        # (self.width/self.height == 0), и демо-фигура попадает в (0, 0).
+        # Пересоздаём демо активной фигуры через кадр — к тому моменту
+        # self.width/self.height уже достоверны, и координаты совпадут с
+        # теми, что рассчитываются при переключении эффектов (spawn_demo).
+        active = self._fx_kind
+        Clock.schedule_once(lambda _dt: self.spawn_demo(active), 0.1)
 
     def exit_effects(self):
         """Покинуть экран <Эффекты>: убрать демо и вернуть поле в ready."""
@@ -2562,7 +2594,7 @@ class GameWidget(FloatLayout):
 
     def show_effects(self, kind='both'):
         """Обратная совместимость: старое имя -> новая витрина."""
-        self.enter_effects()
+        self.enter_effects(kind)
         if kind in ('star', 'cube', 'water'):
             self.spawn_demo(kind)
 
@@ -2600,13 +2632,13 @@ class GameWidget(FloatLayout):
             self._end_lbls.append(lbl)
             return lbl
 
-        _mk('ФИНИШ', 110.0, _sc(44), SCORE_RGB)
-        _mk('%d ОЧКОВ' % self._score, 40.0, _sc(64), PERFECT_RGB)
+        _mk('ФИНИШ', _sc(110.0), _sc(44), SCORE_RGB)
+        _mk('%d ОЧКОВ' % self._score, _sc(40.0), _sc(64), PERFECT_RGB)
         _mk('лучшая серия x%d   фигур: %d   miss: %d'
             % (self._best_combo, int(self._score // SCORE_PER_CUT),
                self._nmiss),
-            -30.0, _sc(24), (0.78, 0.88, 1.00))
-        _mk('клик -- сыграть ещё раз      Esc -- в меню', -90.0, _sc(22),
+            _sc(-30.0), _sc(24), (0.78, 0.88, 1.00))
+        _mk('клик -- сыграть ещё раз      Esc -- в меню', _sc(-90.0), _sc(22),
             (0.58, 0.70, 0.88))
         self._fanfare(cx, cy)
         print('[END] общий счёт: %d очков | лучшая серия x%d | фигур: %d | '

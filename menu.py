@@ -24,6 +24,8 @@ from kivy.utils import platform
 
 import math
 import random
+import time
+
 import tracks as tracklib
 
 def _sc(v):
@@ -64,7 +66,6 @@ class MenuItem(Widget):
         self.size_hint = (None, None)
         self.text = text
         self._selected = False   # выбран клавиатурой — ярко-белый с неоном
-        self._hovered = False    # курсор мыши — тот же яркий неон, но сбрасывается
         self._fx_kind = None
         self._fx_active = False
         self._texture = None
@@ -94,31 +95,27 @@ class MenuItem(Widget):
             self._selected = selected
             self._redraw()
 
-    def set_hovered(self, hovered):
-        """Визуальный ховер — НЕ меняет клавиатурный _sel."""
-        if self._hovered != hovered:
-            self._hovered = hovered
-            self._redraw()
-
     # ------------------------------------------------------------------ #
     def _redraw(self):
         """Перерисовать пункт в соответствии с текущим состоянием."""
         self.canvas.clear()
         with self.canvas:
-            # --- текст ---
-            if self._selected or self._hovered:
-                glow = COL_SELECTED if self._selected else COL_NEON_CYAN
-                Color(*glow)
+            # --- текст: единый стиль, без ховера ---
+            if self._selected:
+                # клавиатурный выбор — яркий неон
+                Color(*COL_SELECTED)
                 for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2),
                                (-1, -1), (-1, 1), (1, -1), (1, 1)):
                     Rectangle(texture=self._texture,
                               pos=(self.pos[0] + dx, self.pos[1] + dy),
                               size=self.size)
-                fill = COL_SELECTED if self._selected else COL_NEON_WHITE
-                Color(*fill)
-                Rectangle(texture=self._texture, pos=self.pos, size=self.size)
+                fill = COL_SELECTED
             else:
                 Color(*COL_NEON_SUBTLE)
+                Rectangle(texture=self._texture, pos=self.pos, size=self.size)
+                fill = None
+            if fill:
+                Color(*fill)
                 Rectangle(texture=self._texture, pos=self.pos, size=self.size)
 
             # --- неоновый чекбокс-квадрат справа ---
@@ -171,8 +168,8 @@ class MenuWidget(FloatLayout):
         self._rows = []
         self._items = []
         self._fx_active = {'star': True, 'cube': False, 'water': False}
-        self._sel = 0
-        self._last_mouse = None
+        self._sel = -1          # -1 = клавиатурный выбор не активен (сенсорный экран)
+        self._touch_lock_until = 0.0   # кулдаун защиты от сквозного клика (сек)
 
         Window.bind(on_key_down=self._on_key)
         self.rebuild()
@@ -187,8 +184,16 @@ class MenuWidget(FloatLayout):
         self._title_pos = (Window.width * 0.5 - self._title_size[0] * 0.5,
                            Window.height * 0.88)
         with self.canvas:
-            # Сохраняем ссылку на инструкцию цвета, чтобы менять альфу на лету
-            # и не стирать весь canvas (кнопки, чекбоксы и прочий интерфейс)
+            # --- постоянное яркое неоновое glow-свечение заголовка (контур) ---
+            Color(*COL_NEON_CYAN)
+            for dx, dy in ((-4, 0), (4, 0), (0, -4), (0, 4),
+                           (-3, -3), (-3, 3), (3, -3), (3, 3),
+                           (-2, 0), (2, 0), (0, -2), (0, 2),
+                           (-1, -1), (-1, 1), (1, -1), (1, 1)):
+                Rectangle(texture=self._title_tex,
+                          pos=(self._title_pos[0] + dx, self._title_pos[1] + dy),
+                          size=self._title_size)
+            # --- сам заголовок: яркая_fill с пульсирующей альфой ---
             self.title_color = Color(1.0, 1.0, 1.0, 1.0)
             Rectangle(texture=self._title_tex,
                       pos=self._title_pos, size=self._title_size)
@@ -215,8 +220,7 @@ class MenuWidget(FloatLayout):
         """Вернуться в главное меню (вызывается из main.py show_menu)."""
         self.active = True
         self.mode = 'main'
-        self._sel = 0
-        self._last_mouse = None
+        self._sel = -1
         self.status = self._track_status()
         self.refresh(track, self.volume)
 
@@ -304,7 +308,7 @@ class MenuWidget(FloatLayout):
             self.status = self._track_status()
 
         # --- создаём пункты ---
-        start_y = Window.height * 0.5 + (len(self._rows) * _sc(24))
+        start_y = Window.height * 0.44 + len(self._rows) * _sc(56) * 0.5
         for i, row in enumerate(self._rows):
             text = row[0]
             action = row[1]
@@ -325,9 +329,20 @@ class MenuWidget(FloatLayout):
             self._items.append(mi)
             self.add_widget(mi)
 
-        self._sel = min(self._sel, max(0, len(self._items) - 1))
-        self._last_mouse = None  # сбросить — update() перевычислит hover
-        self.select(self._sel)
+        if self._sel >= 0:
+            self._sel = min(self._sel, max(0, len(self._items) - 1))
+        # сенсорный экран: ничего не подсвечиваем клавиатурно, пока не нажаты ↑/↓
+        if self.mode == 'effects':
+            # неоном горит только строка текущего активного эффекта;
+            # кнопка «Назад» не подсвечивается
+            for i, mi in enumerate(self._items):
+                kind = self._rows[i][2] if i < len(self._rows) else None
+                mi.set_selected(kind is not None and bool(self._fx_active.get(kind, False)))
+        elif self._sel >= 0:
+            self.select(self._sel)
+        else:
+            for mi in self._items:
+                mi.set_selected(False)
 
     # ------------------------------------------------------------------ #
     # Подменю: переходы
@@ -336,14 +351,14 @@ class MenuWidget(FloatLayout):
         """FIX #2: переключить на экран выбора мелодии (треки)."""
         self.mode = 'tracks'
         self.status = self._track_status()
-        self._sel = self.track_idx if self.tracks else 0
+        self._sel = -1
         self.rebuild()
 
     def _open_effects(self):
         """Войти в подменю Эффекты — запросить демо-поле через колбэк."""
         self.mode = 'effects'
         self.status = 'неоновый квадрат = эффект включён в игре'
-        self._sel = 0
+        self._sel = -1
         self.rebuild()
         # Запросить у main.py показ демо-поля с текущим активным эффектом
         # (через колбэк, не через прямой доступ к self._game).
@@ -356,28 +371,31 @@ class MenuWidget(FloatLayout):
         self.active = True
         self.mode = 'effects'
         self.status = 'неоновый квадрат = эффект включён в игре'
-        self._sel = 0
+        self._sel = -1
         self.rebuild()
 
     def _open_sound(self):
         self.mode = 'sound'
         self.status = 'Громкость: %d%%' % round(self.volume * 100)
-        self._sel = 0
+        self._sel = -1
         self.rebuild()
 
     def _open_options(self):
         """Войти в подменю «Опции»: пункт «Звук» + кнопка «Назад»."""
         self.mode = 'options'
         self.status = 'Опции'
-        self._sel = 0
+        self._sel = -1
         self.rebuild()
 
     def back(self):
+        # защита от сквозного/двойного нажатия
+        self._touch_lock_until = time.monotonic() + 0.30
         if self.mode == 'main':
             self.on_exit()
             return
-        # FIX: если ушли из подменю Эффекты — очищаем демо-поле в main.py!
-        # Иначе зелёный куб остаётся висеть на заднем фоне.
+        # из подменю Эффекты игра НЕ закрывается: вызываем on_exit_effects
+        # (если задан) и возвращаемся в главное меню.
+        # on_exit() срабатывает только от «Выход» / Esc в главном меню.
         if self.mode == 'effects':
             try:
                 self.on_exit_effects()
@@ -385,8 +403,7 @@ class MenuWidget(FloatLayout):
                 pass
         self.mode = 'main'
         self.status = self._track_status()
-        self._sel = 0
-        self._last_mouse = None
+        self._sel = -1
         self.rebuild()
 
     def bump_volume(self, delta):
@@ -498,25 +515,30 @@ class MenuWidget(FloatLayout):
         if n == 0:
             return
         self._sel = idx % n
-        # сбрасываем ховер при смене выбора клавиатурой
         for i, mi in enumerate(self._items):
             mi.set_selected(i == self._sel)
-            mi.set_hovered(False)
-        # принудительно перевычислить hover в update() на след. кадр,
-        # иначе строка _sel может «залипнуть» из-за оптимизации _last_mouse
-        self._last_mouse = None
 
     def move(self, d):
         """Переместить выбор на d шагов (↑/↓)."""
         self.select(self._sel + d)
 
-    def activate(self):
-        """Нажать Enter/Space/Клик на текущем пункте."""
+    def activate(self, idx=None):
+        """Нажать Enter/Space/клик на пункте.
+
+        idx — индекс строки для мгновенного срабатывания по касанию;
+        если None — используется текущий клавиатурный выбор self._sel.
+        """
         if not self._items:
             return
-        action = self._rows[self._sel][1]
+        if idx is None:
+            idx = self._sel
+        if not (0 <= idx < len(self._rows)):
+            return
+        action = self._rows[idx][1]
         if action:
             action()
+        # кулдаун защиты от сквозного/двойного нажатия (сенсорный экран)
+        self._touch_lock_until = time.monotonic() + 0.30
 
     # ------------------------------------------------------------------ #
     # Клавиатурный ввод
@@ -526,9 +548,13 @@ class MenuWidget(FloatLayout):
             return False
         try:
             if key == KEY_UP:
+                if self._sel < 0:
+                    self._sel = 0
                 self.move(-1)
                 return True
             if key == KEY_DOWN:
+                if self._sel < 0:
+                    self._sel = 0
                 self.move(+1)
                 return True
             if key == KEY_ESC:
@@ -554,32 +580,35 @@ class MenuWidget(FloatLayout):
         return False
 
     # ------------------------------------------------------------------ #
-    # Мышь
+    # Мышь / касание
     # ------------------------------------------------------------------ #
     def on_touch_down(self, touch):
         if not self.active:
             return False
+        # защита от сквозного/двойного нажатия: игнорируем касания в течение
+        # 0.30 с после любого activate() / back()
+        if time.monotonic() < self._touch_lock_until:
+            return True
         # стандартные виджеты Kivy (Slider, Switch) получают касание первыми
         if super().on_touch_down(touch):
             return True
+        # любой пункт меню (и «Назад») срабатывает мгновенно с первого касания,
+        # без предварительного ховера — с запасом хитбокса под палец.
+        pad = _sc(24.0)
         for i, mi in enumerate(self._items):
-            if mi.collide_point(touch.x, touch.y):
-                self.select(i)
-                self.activate()
+            x, y = mi.pos
+            w, h = mi.size
+            if x - pad <= touch.x <= x + w + pad and y - pad <= touch.y <= y + h + pad:
+                self.activate(i)
                 return True
         return True
 
     # ------------------------------------------------------------------ #
-    # FIX #3: ховер — пересчитываем каждый кадр
-    # ------------------------------------------------------------------ #
     def update(self, _dt):
-        """Перерисовка ховера каждый кадр (bind в main.py).
+        """Ежекадровая анимация фона и пульсация заголовка (bind в main.py).
 
-        Правило приоритета:
-        1. Если курсор над пунктом — ТОЛЬКО он светится (ярко-белый + неон).
-           Пункт выбранный клавиатурой при этом НЕ светится (гаснет в тусклый).
-        2. Если курсор ни над одним пунктом — светится ТОЛЬКО клавиатурный
-           выбор (self._sel). Все остальные — тусклый COL_NEON_SUBTLE.
+        Пункты рисуются в едином стиле, клавиатурный
+        выбор задаётся через select() и self._sel.
         """
         if not self.active:
             return
@@ -597,38 +626,6 @@ class MenuWidget(FloatLayout):
                 Color(*star['color'])
                 Ellipse(pos=(star['x'], star['y']), size=(star['size'], star['size']))
 
-        # --- пульсация заголовка "SOUNDGRIP" (работает всегда, даже без мыши) ---
+        # --- пульсация неонового заголовка "SOUNDGRIP" (всегда) ---
         self._fx_clock += _dt
         self.title_color.a = 0.85 + 0.15 * math.sin(self._fx_clock * 2.0)  # 0.7 .. 1.0
-
-        try:
-            mx, my = Window.mouse_pos
-        except Exception:
-            return
-
-        # оптимизация: пропускаем кадр если мышь не двинулась
-        if self._last_mouse == (mx, my):
-            return
-        self._last_mouse = (mx, my)
-
-        hovered_idx = -1
-        for i, mi in enumerate(self._items):
-            if mi.collide_point(mx, my):
-                hovered_idx = i
-                break
-
-        if hovered_idx >= 0:
-            # --- курсор над пунктом ---
-            for i, mi in enumerate(self._items):
-                mi.set_hovered(i == hovered_idx)
-                if self.mode == 'tracks':
-                    # выбранный трек всегда остаётся подсвеченным,
-                    # даже если курсор навели на другую строку
-                    mi.set_selected(i == self._sel)
-                else:
-                    mi.set_selected(False)
-        else:
-            # --- курсор ни над чем: только клавиатурный выбор ---
-            for i, mi in enumerate(self._items):
-                mi.set_selected(i == self._sel)
-                mi.set_hovered(False)
