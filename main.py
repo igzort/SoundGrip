@@ -85,6 +85,7 @@ SONGS = {'chaoz_fantasy': 'Chaoz Fantasy.mp3',
          'backinblack': '_bb.wav',
          'sparkler': 'Sparkler.mp3',
          'blue_marine': 'blue-marine.mp3',
+         'red_13': 'Red_13.mp3',
          'ephixa_diablo_dub_diablo_s_tristram_theme_remix': 'Ephixa — Diablo Dub (Diablo’s Tristram Theme Remix) (www.lightaudio.ru).mp3'}
 # --- музыка меню (главное меню + пауза), зацикленная ---------------------------
 MENU_TRACK = 'paragonx9-deflection_mini.mp3'
@@ -436,8 +437,10 @@ class FlySphere(Widget):
     def __init__(self, ax, ay, vx, rise, hit_time, kind='kick',
                  star_type=None, screen_w=0.0, screen_h=0.0,
                  mode='side', launch_y=TOSS_LAUNCH_Y, figure='star',
-                 g_up=TOSS_G, g_down=TOSS_G_DOWN, rgb=None, pin=None, **kw):
+                 g_up=TOSS_G, g_down=TOSS_G_DOWN, rgb=None, pin=None,
+                 scale_mult=1.0, **kw):
         super().__init__(**kw)
+        self._scale_mult = float(scale_mult)
         # pin (x, y) -- режим ВИТРИНЫ (<Эффекты>): фигура закреплена в точке,
         # стоит на месте и крутится (yaw/pitch/шейдер), НЕ летит по параболе,
         # НЕ режется и НЕ уходит за экран. None -- обычный полёт.
@@ -545,7 +548,7 @@ class FlySphere(Widget):
         """Радиус: растёт на взлёте, у пика -- полный (и хитбокс, и диск)."""
         grow = min(1.0, max(0.0,
                             (now - self._born) / max(self.rise, 0.05)))
-        return SPHERE_R * (0.30 + 0.70 * grow)
+        return SPHERE_R * (0.30 + 0.70 * grow) * self._scale_mult
 
     def on_screen(self, now):
         """Сфера <в игре> -- пока не ушла за экран дальше CULL_MARGIN (+/-100).
@@ -1130,6 +1133,8 @@ class GameWidget(FloatLayout):
         self.pause_time = 0.0           # позиция трека при паузе (для seek)
         self._perf_start = None
         self._audio_offset = _offset_from_argv()
+        self.audio_offset_sec = 0.0        # дополнительное смещение из меню (мс -> с)
+        self.user_scale_mult = 1.0         # множитель радиуса фигур из меню масштаба
         print('[SoundGrip] синхрон звука: %+d мс (менять клавишами [ / ])'
               % round(self._audio_offset * 1000))
 
@@ -1166,6 +1171,7 @@ class GameWidget(FloatLayout):
         self.color_last_seen = {}  # цвет (tuple) -> номер последнего выбора
         self.color_pick_no = 0     # сколько НОВЫХ цветов выбрано за трек
         self._demos = {}                # демо-фигуры витрины (Эффекты): kind -> FlySphere
+        self._in_scale_mode = False     # открыт ли экран «Масштаб» (демо-сфера справа)
         # --- бар PERFECT-ов и усиленный режим INCREDIBLE ---------------------
         self._bar = 0.0                # заполненность бара, 0..PERFECT_BAR_N
         self._buff_t = 0.0             # остаток INCREDIBLE, с
@@ -1462,7 +1468,7 @@ class GameWidget(FloatLayout):
                     pass
             # звук слышен с задержкой латентности -> часы отстают ровно на неё,
             # кольцо дожимается в момент, когда кик звучит в треке
-            return max(0.0, wall - self._audio_offset)
+            return max(0.0, wall - self._audio_offset - self.audio_offset_sec)
         return self._paused_pos
 
     # --- старт / пауза --------------------------------------------------------
@@ -1877,7 +1883,7 @@ class GameWidget(FloatLayout):
                       star_type=star_type, screen_w=w, screen_h=h,
                       mode=mode, launch_y=launch_y, figure=figure,
                       g_up=g_up, g_down=g_down,
-                      rgb=rgb)
+                      rgb=rgb, scale_mult=getattr(self, 'user_scale_mult', 1.0))
         self._active.append(s)
         self.add_widget(s)
 
@@ -2300,7 +2306,7 @@ class GameWidget(FloatLayout):
                 self._bar = PERFECT_BAR_N * (self._buff_t / INCREDIBLE_T)
                 self._bar_w.set_value(self._bar, color=INCREDIBLE_RGB)
 
-        if self.state == 'effects':
+        if self.state == 'effects' or self._in_scale_mode:
             self._fx_clock += dt        # превью: часы идут без музыки
             # ВИТРИНА: три демо-фигуры строго вертикальным рядом напротив
             # своих чекбоксов. Активная (тип совпадает с активным чекбоксом
@@ -2317,6 +2323,12 @@ class GameWidget(FloatLayout):
                 idx = 0 if k == 'star' else (1 if k == 'cube' else 2)
                 current_px = self.width * 0.75
                 current_py = self.height / 2 + 96 - idx * 56
+                if self._in_scale_mode and k == 'star':
+                    # Экран масштаба: звезда справа (0.72, 0.48), радиус
+                    # следует за кнопками -10% / +10% / Сброс.
+                    current_px = self.width * 0.72
+                    current_py = self.height * 0.52
+                    demo_shape._scale_mult = self.user_scale_mult
                 demo_shape.pin = (current_px, current_py)
             for kind, s in self._demos.items():
                 s.update_pos(self._fx_clock)          # pin: позиция фиксирована
@@ -2539,6 +2551,9 @@ class GameWidget(FloatLayout):
         #   start_y = h/2 + 4*24 (4 строки: star, cube, water, Назад), шаг 56 px
         idx = ('star', 'cube', 'water').index(kind)
         py = h * 0.5 + 4 * 24.0 - idx * 56.0
+        if self._in_scale_mode and kind == 'star':
+            # в режиме масштаба звезда жёстко на строке чекбокса -10% / +10%
+            py = h * 0.52
         # X — вертикальная колонка правее чекбоксов/текстовых меток
         px = w * 0.75
         s = FlySphere(px, py, 0.0, 1.0, 0.0, kind='kick',
@@ -2705,6 +2720,7 @@ class RhythmSlasherApp(App):
         self.volume = 0.8
         self._menu_music_playing = False
         self._menu_sound = None
+        self._menu_music_lock_until = 0.0
         self.tracks = tracklib.list_tracks()
         want = _map_from_argv()
         self.track = next((t for t in self.tracks if t.map_name == want), None)
@@ -2722,7 +2738,10 @@ class RhythmSlasherApp(App):
                                on_exit=self.stop,
                                on_volume=self.set_volume,
                                on_effects=self.start_effects,
-                               on_exit_effects=self.exit_effects)
+                               on_exit_effects=self.exit_effects,
+                               on_offset_change=self._on_offset_change,
+                               on_scale_change=self._on_scale_change,
+                               on_scale_mode=self._on_scale_mode)
         self.menu.set_game(self.game)          # чекбоксы/демо <Эффекты>
         Clock.schedule_interval(self.game.update, 0)   # игра: каждый кадр
         Clock.schedule_interval(self.menu.update, 0)   # меню: наведение
@@ -2876,45 +2895,93 @@ class RhythmSlasherApp(App):
             except Exception:  # noqa: BLE001
                 pass
 
+    # --- колбэки из меню: задержка звука / масштаб / вход в экран масштаба ---
+    def _on_offset_change(self, ms):
+        """Сохраняет смещение задержки звука (мс -> секунды) из меню."""
+        self.audio_offset_sec = ms / 1000.0
+        self.game.audio_offset_sec = ms / 1000.0
+
+    def _on_scale_change(self, pct):
+        """Сохраняет множитель радиуса фигур из меню масштаба."""
+        mult = 1.0 + (pct / 100.0)
+        self.user_scale_mult = mult
+        self.game.user_scale_mult = mult
+        demo = self.game._demos.get('star')
+        if demo is not None:
+            demo._scale_mult = mult
+
+    def _on_scale_mode(self, entering):
+        """Показывает/скрывает демо-сферу-звезду в правой части экрана
+        при входе/выходе из экрана настройки масштаба (через enter/exit_effects)."""
+        if entering:
+            self._in_scale_mode = True
+            # показать игровое поле под меню (как в on_effects)
+            if self.game.parent is not self.root_w:
+                self.root_w.add_widget(self.game)
+            # menu — обязательно поверх поля
+            self.root_w.remove_widget(self.menu)
+            self.root_w.add_widget(self.menu)
+            self.game._in_scale_mode = True
+            self.game.user_scale_mult = getattr(self, 'user_scale_mult', 1.0)
+            self.game.show_effects('star')
+        else:
+            self.game._in_scale_mode = False
+            self.exit_effects()
+
     # --- музыка меню (главное меню + пауза), зацикленная -----------------------
     def _play_menu_music(self):
-        """Запустить трек меню по кругу через Kivy Sound.
+        """Запустить трек меню по кругу через Kivy Sound (синглтон).
 
-        Kivy Sound не поддерживает loops=-1, поэтому зацикливание делаем
-        через привязку к событию on_stop: при остановке трека перезапускаем
-        его заново, если флаг _menu_music_playing всё ещё True.
+        Защита от многократного вызова — кулдаун 0.5 с через time.monotonic().
+        Зацикливание через периодическую проверку _check_menu_music_loop,
+        без накопления биндов on_stop.
         """
+        if time.monotonic() < self._menu_music_lock_until:
+            return
+        self._menu_music_lock_until = time.monotonic() + 0.5
+
         if not os.path.exists(MENU_MUSIC_PATH):
             print('[MENU] трек меню не найден: %s' % MENU_MUSIC_PATH)
             return
-        try:
-            self._menu_sound = SoundLoader.load(MENU_MUSIC_PATH)
+        # 1) Уже играет — не трогаем, только громкость
+        if self._menu_sound is not None and self._menu_sound.state == 'play':
+            self._menu_sound.volume = self.volume
+            return
+        # 2) Загружен, но не играет — не качаем с диска заново
+        if self._menu_sound is None:
+            try:
+                self._menu_sound = SoundLoader.load(MENU_MUSIC_PATH)
+            except Exception as e:  # noqa: BLE001
+                print('[MENU] не удалось загрузить музыку меню: %s' % e)
+                self._menu_sound = None
+                return
             if self._menu_sound is None:
                 print('[MENU] не удалось загрузить музыку меню: %s' % MENU_TRACK)
                 return
+        try:
             self._menu_sound.volume = self.volume
-            self._menu_sound.bind(on_stop=self._on_menu_music_stop)
             self._menu_sound.play()
             self._menu_music_playing = True
+            Clock.unschedule(self._check_menu_music_loop)
+            Clock.schedule_interval(self._check_menu_music_loop, 0.5)
             print('[MENU] музыка меню (цикл, Kivy Sound): %s' % MENU_TRACK)
         except Exception as e:  # noqa: BLE001
             print('[MENU] не удалось запустить музыку меню: %s' % e)
 
-    def _on_menu_music_stop(self, instance):
-        """Перезапуск музыки меню, если она должна играть дальше (зацикливание)."""
-        if self._menu_music_playing and self._menu_sound is not None:
-            try:
-                self._menu_sound.play()
-            except Exception:  # noqa: BLE001
-                pass
+    def _check_menu_music_loop(self, dt):
+        """Поддержать зацикливание меню: если трек должен играть, но молчит — перезапустить."""
+        if not self._menu_music_playing:
+            return
+        if self._menu_sound is not None and self._menu_sound.state != 'play':
+            self._play_menu_music()
 
     def _stop_menu_music(self):
         """Остановить музыку меню."""
         self._menu_music_playing = False
+        Clock.unschedule(self._check_menu_music_loop)
         try:
             if self._menu_sound is not None:
                 self._menu_sound.stop()
-                self._menu_sound.unbind(on_stop=self._on_menu_music_stop)
                 self._menu_sound = None
         except Exception:  # noqa: BLE001
             pass

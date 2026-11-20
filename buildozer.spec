@@ -20,10 +20,10 @@ version=0.1
 source.dir = .
 
 # (list) Source files to include (let empty to include all the files)
-source.include_exts = py,png,jpg,kv,atlas,mp3,wav,glsl,vert,frag
+source.include_exts = py,png,jpg,kv,atlas,mp3,wav,glsl,vert,frag,json
 
 # (list) Requirements
-requirements = python3,kivy==2.3.0,pillow,kivy_deps.sdl2
+requirements = python3,kivy==2.3.0,pillow
 
 # (str) Supported orientation (one of landscape, portrait, sensor, ...)
 orientation = landscape

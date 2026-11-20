@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """menu.py — стартовое меню SoundGrip.
 
-Пункты (главное меню): Выбор мелодии / Эффекты / Опции / Выход.
-Режимы: main / tracks / effects / options / sound.
-Подменю «Опции» — пункт «Звук» (экран настроек) + «Назад» в главное;
-задел на будущие разделы настроек.
+Пункты (главное меню): Выбор мелодии / Эффекты / Настройки / Выход.
+Режимы: main / tracks / effects / options / sound / offset / scale.
+Раздел «Настройки»: «Звук и вибрация», «Задержка звука», «Масштаб» + «Назад».
 Управление: мышь (наведение + клик), ↑/↓ — выбор, Enter/Пробел — ок,
 Esc — назад (из подменю в главное, из главного — выход).
 Меню не играет музыку: только вызывает колбэки приложения
@@ -14,6 +13,10 @@ Esc — назад (из подменю в главное, из главного
 from kivy.core.window import Window
 from kivy.core.text import Label as CoreLabel
 from kivy.graphics import Color, Rectangle, Line, Ellipse
+from kivy.clock import Clock
+from kivy.animation import Animation
+from kivy.core.audio import SoundLoader
+from kivy.properties import NumericProperty
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.widget import Widget
 from kivy.uix.slider import Slider
@@ -25,6 +28,10 @@ from kivy.utils import platform
 import math
 import random
 import time
+import os
+import struct
+import tempfile
+import wave
 
 import tracks as tracklib
 
@@ -34,6 +41,62 @@ def _sc(v):
     if platform == 'android':
         base *= 1.5
     return v * base
+
+
+_CLICK_SOUND = None  # кэш синтезированного звука щелчка
+
+
+def _get_click_sound():
+    """Сгенерировать один раз и вернуть короткий приятный UI-щелчок.
+
+    25 мс, мягкий синус 950 Гц с быстрым экспоненциальным затуханием.
+    Загружается через SoundLoader; повторные вызовы возвращают кэш.
+    """
+    global _CLICK_SOUND
+    if _CLICK_SOUND is not None:
+        return _CLICK_SOUND
+    try:
+        sample_rate = 22050
+        duration = 0.025          # 25 мс
+        freq = 950.0              # тонкий писк, не режет слух
+        n_samples = int(sample_rate * duration)
+        frames = []
+        for i in range(n_samples):
+            t = i / sample_rate
+            env = math.exp(-t * 50.0)  # быстрое затухание
+            value = 0.6 * math.sin(2.0 * math.pi * freq * t) * env
+            value = max(-1.0, min(1.0, value))
+            frames.append(struct.pack('<h', int(value * 32767)))
+        fd, path = tempfile.mkstemp(suffix='.wav')
+        os.close(fd)
+        with wave.open(path, 'wb') as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            wf.writeframes(b''.join(frames))
+        _CLICK_SOUND = SoundLoader.load(path)
+        try:
+            os.remove(path)
+        except Exception:
+            pass
+    except Exception:
+        _CLICK_SOUND = None
+    return _CLICK_SOUND
+
+
+def _click_play(volume):
+    """Произвести щелчок с учётом текущей громкости 0..1."""
+    snd = _get_click_sound()
+    if snd is None:
+        return
+    try:
+        snd.volume = max(0.0, min(1.0, float(volume)))
+    except Exception:
+        pass
+    try:
+        snd.play()
+    except Exception:
+        pass
 
 KEY_ENTER = (13, 271)
 KEY_ESC = 27
@@ -48,6 +111,14 @@ COL_NEON_SUBTLE = (0.3, 0.7, 0.8, 0.9)
 COL_SELECTED = (0.0, 1.0, 1.0, 1.0)  # выбранный трек: чистый циан [0, 1, 1, 1]
 
 VOL_STEP = 0.1
+
+# --- задержка аудио (мс) и дополнительный масштаб объектов (%) ---
+OFFSET_MIN = -500
+OFFSET_MAX = 500
+OFFSET_STEP = 100      # кнопки «-100» / «+100»
+SCALE_MIN = -50        # объекты не исчезают в ноль
+SCALE_MAX = 100
+SCALE_STEP = 10        # кнопки «-100%» / «+100%» (безопасный шаг в рамках диапазона)
 
 FX_KINDS = ('star', 'cube', 'water')
 FX_LABELS = {
@@ -69,6 +140,8 @@ class MenuItem(Widget):
         self._fx_kind = None
         self._fx_active = False
         self._texture = None
+        self._pressed = False        # нажатие (сенсор) — вспышка текста
+        self._press_event = None     # scheduled Clock-сброс вспышки
         self._build()
 
     # ------------------------------------------------------------------ #
@@ -101,7 +174,17 @@ class MenuItem(Widget):
         self.canvas.clear()
         with self.canvas:
             # --- текст: единый стиль, без ховера ---
-            if self._selected:
+            if self._pressed:
+                # короткая вспышка яркости текста при нажатии
+                Color(1.0, 1.0, 1.0, 1.0)
+                for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2),
+                               (-1, -1), (-1, 1), (1, -1), (1, 1)):
+                    Rectangle(texture=self._texture,
+                              pos=(self.pos[0] + dx, self.pos[1] + dy),
+                              size=self.size)
+                Rectangle(texture=self._texture, pos=self.pos, size=self.size)
+                fill = None
+            elif self._selected:
                 # клавиатурный выбор — яркий неон
                 Color(*COL_SELECTED)
                 for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2),
@@ -139,6 +222,85 @@ class MenuItem(Widget):
                     Line(points=[bx, by + bs, bx, by], width=_sc(1.5))
 
 
+class _NeonSquare(Widget):
+    """Квадратная неоновая кнопка с двухстрочной подписью (например, «-100\nмс»).
+
+    Рисует лёгкую полупрозрачную заливку, неоновую рамку COL_NEON_CYAN и
+    анимацию нажатия/отжатия. Срабатывает с первого касания с учётом
+    менюного _touch_lock_until. Состояние никогда не залипает.
+    """
+
+    _press_anim = NumericProperty(0.0)  # 0.0 (отжата) .. 1.0 (нажата)
+
+    def __init__(self, text, action, cx, cy, size=None, menu=None, **kw):
+        super().__init__(**kw)
+        # жёсткая фиксация: кнопка не раздувается на весь экран
+        self.size_hint = (None, None)
+        sq = _sc(88.0)
+        self.size = (sq, sq)
+        self.pos = (cx - sq * 0.5, cy - sq * 0.5)
+        self.action = action
+        self.menu = menu
+        self._pressed = False
+        self._press_anim = 0.0
+        self.bind(_press_anim=lambda *a: self._redraw())
+        cl = CoreLabel(text=text, font_size=_sc(16), bold=True)
+        cl.refresh()
+        self._texture = cl.texture
+        self._text_size = cl.texture.size
+        self._redraw()
+
+    def _redraw(self):
+        # жёсткая фиксация размера: никакого растяжения на весь родитель
+        self.size_hint = (None, None)
+        sq = _sc(88.0)
+        self.size = (sq, sq)
+        x, y = self.pos
+        w, h = self.size
+        # сжатие при нажатии: рамка и текст сжимаются внутрь на _sc(7.0) * _press_anim
+        pad = _sc(7.0) * self._press_anim
+        inner_w = max(1.0, w - 2.0 * pad)
+        inner_h = max(1.0, h - 2.0 * pad)
+        self.canvas.clear()
+        with self.canvas:
+            # прозрачный фон — никакой заливки
+            # неоновая рамка: толщина и цвет всегда статичны, без свечений
+            Color(*COL_NEON_CYAN)
+            Line(rectangle=(x + pad, y + pad, inner_w, inner_h), width=_sc(2.0))
+            # двухстрочная подпись по центру квадрата, пропорционально сжимается
+            Color(*COL_NEON_WHITE)
+            text_scale = 1.0 - 0.30 * self._press_anim
+            tw = self._text_size[0] * text_scale
+            th = self._text_size[1] * text_scale
+            cx = x + w * 0.5
+            cy = y + h * 0.5
+            Rectangle(texture=self._texture,
+                      pos=(cx - tw * 0.5, cy - th * 0.5),
+                      size=(tw, th))
+
+    def on_touch_down(self, touch):
+        if self.collide_point(touch.x, touch.y):
+            self._pressed = True
+            if self.menu is not None:
+                self.menu._touch_lock_until = time.monotonic() + 0.30
+            self.action()
+            _click_play(self.menu.volume if self.menu else 1.0)
+            self._redraw()
+            # отменяем предыдущую анимацию и запускаем нажатие -> отжатие
+            Animation.cancel_all(self)
+            self._press_anim = 0.0
+            anim = Animation(_press_anim=1.0, d=0.07, t='out_quad')
+            anim += Animation(_press_anim=0.0, d=0.09, t='in_quad')
+            anim.start(self)
+            return True
+        return False
+
+    def on_touch_up(self, touch):
+        if self._pressed:
+            self._pressed = False
+        return True
+
+
 class MenuWidget(FloatLayout):
     """Виджет меню: пункты, ховер, клавиатурная навигация.
     Режимы: main / tracks / effects / options / sound.
@@ -150,13 +312,18 @@ class MenuWidget(FloatLayout):
     """
 
     def __init__(self, on_play=None, on_exit=None, on_volume=None,
-                 on_effects=None, on_exit_effects=None, **kw):
+                 on_effects=None, on_exit_effects=None,
+                 on_offset_change=None, on_scale_change=None,
+                 on_scale_mode=None, **kw):
         super().__init__(**kw)
         self.on_play = on_play or (lambda _t: None)
         self.on_exit = on_exit or (lambda: None)
         self.on_volume = on_volume or (lambda _v: None)
         self.on_effects = on_effects or (lambda _k: None)
         self.on_exit_effects = on_exit_effects or (lambda: None)
+        self.on_offset_change = on_offset_change or (lambda _v: None)
+        self.on_scale_change = on_scale_change or (lambda _v: None)
+        self.on_scale_mode = on_scale_mode or (lambda _entering: None)
         # Меню НЕ хранит ссылку на GameWidget — никакого спавна объектов!
 
         self.active = True
@@ -164,18 +331,23 @@ class MenuWidget(FloatLayout):
         self.tracks = tracklib.list_tracks()
         self.track_idx = 0
         self.volume = 0.8
+        self.audio_offset_ms = 0      # задержка аудио, мс (-500 .. +500)
+        self.user_scale_pct = 0       # дополнительный масштаб объектов, % (-50 .. +100)
         self.status = ''
         self._rows = []
         self._items = []
         self._fx_active = {'star': True, 'cube': False, 'water': False}
         self._sel = -1          # -1 = клавиатурный выбор не активен (сенсорный экран)
         self._touch_lock_until = 0.0   # кулдаун защиты от сквозного клика (сек)
+        self._neon_squares = []        # квадратные неоновые кнопки (offset / scale)
 
         Window.bind(on_key_down=self._on_key)
         self.rebuild()
 
         # --- виртуальные часы для неоновой пульсации заголовка ---
         self._fx_clock = 0.0
+        # кэш текстур для экрана «Об игре»
+        self._about_textures = None
         # --- крупный заголовок игры "SOUNDGRIP" (верх экрана) ---
         self._title_cl = CoreLabel(text='SOUNDGRIP', font_size=_sc(54), bold=True)
         self._title_cl.refresh()
@@ -280,12 +452,28 @@ class MenuWidget(FloatLayout):
             ]
             self.status = 'Громкость: %d%%' % round(self.volume * 100)
             self._build_sound_controls()
-        elif self.mode == 'options':
+        elif self.mode == 'offset':
             self._rows = [
-                ('Звук', self._open_sound, None),
+                ('Сброс', self._offset_reset, None),
                 ('Назад', self.back, None),
             ]
-            self.status = 'Опции'
+            self.status = 'Задержка звука: %d мс' % self.audio_offset_ms
+            self._build_offset_controls()
+        elif self.mode == 'scale':
+            self._rows = [
+                ('Сброс', self._scale_reset, None),
+                ('Назад', self.back, None),
+            ]
+            self.status = 'Масштаб: %d%%' % self.user_scale_pct
+            self._build_scale_controls()
+        elif self.mode == 'options':
+            self._rows = [
+                ('Звук и вибрация', self._open_sound, None),
+                ('Задержка звука', self._open_offset, None),
+                ('Масштаб', self._open_scale, None),
+                ('Назад', self.back, None),
+            ]
+            self.status = 'Настройки'
         elif self.mode == 'tracks':
             self._rows = []
             for i, t in enumerate(self.tracks):
@@ -298,14 +486,20 @@ class MenuWidget(FloatLayout):
                 self._rows.append(('треки не найдены', None, None))
             self._rows.append(('Назад', self.back, None))
             self.status = self._track_status()
-        else:  # main
+        elif self.mode == 'main':
             self._rows = [
                 ('Выбор мелодии', self._open_tracks, None),
                 ('Эффекты',       self._open_effects, None),
-                ('Опции',         self._open_options, None),
+                ('Настройки',     self._open_options, None),
+                ('Об игре',       self._open_about, None),
                 ('Выход',         self.on_exit, None),
             ]
             self.status = self._track_status()
+        elif self.mode == 'about':
+            self._rows = [
+                ('Назад', self.back, None),
+            ]
+            self.status = 'О игре'
 
         # --- создаём пункты ---
         start_y = Window.height * 0.44 + len(self._rows) * _sc(56) * 0.5
@@ -318,11 +512,45 @@ class MenuWidget(FloatLayout):
                 mi.set_fx(fx_kind, self._fx_active.get(fx_kind, False))
             tw, th = mi._texture.size
             mi.size = (tw, th)
-            x = Window.width * 0.5 - tw * 0.5
+            cx = Window.width * 0.5
             if self.mode == 'sound':
                 # кнопку «Назад» опускаем вниз, под слайдер и тумблер вибрации
                 y = Window.height * 0.18
+                x = cx - tw * 0.5
+            elif self.mode == 'about':
+                # кнопку «Назад» ставим ниже последней белой строки
+                # («Музыка — ParagonX9, Sparkler») на один шаг _sc(56)
+                cy = Window.height * 0.55
+                line_h = _sc(34)
+                total_h = 3 * line_h
+                start_y = cy + total_h * 0.5
+                cl = CoreLabel(text='Музыка — ParagonX9, Sparkler', font_size=_sc(24), bold=False)
+                cl.refresh()
+                th_text = cl.texture.size[1]
+                bottom_text_y = start_y - 2 * line_h - th_text * 0.5
+                y = bottom_text_y - _sc(56)
+                x = cx - tw * 0.5
+            elif self.mode in ('offset', 'scale'):
+                # «Сброс» — под квадратными неоновыми кнопками,
+                # «Назад» — снизу. Для offset блок по центру (0.50 * W),
+                # для scale — в левой зоне (0.30 * Window.width).
+                # «Назад» в scale строго по центру экрана (0.50 * Window.width).
+                if self.mode == 'offset':
+                    ccx = Window.width * 0.5
+                else:  # scale — левая зона
+                    ccx = Window.width * 0.30
+                if i == 0:
+                    y = Window.height * 0.40
+                    x = ccx - tw * 0.5
+                else:
+                    y = Window.height * 0.18
+                    if self.mode == 'scale':
+                        # «Назад» строго по центру экрана
+                        x = Window.width * 0.50 - tw * 0.5
+                    else:
+                        x = ccx - tw * 0.5
             else:
+                x = cx - tw * 0.5
                 y = start_y - i * _sc(56)
             mi.pos = (x, y)
             mi._redraw()
@@ -332,7 +560,7 @@ class MenuWidget(FloatLayout):
         if self._sel >= 0:
             self._sel = min(self._sel, max(0, len(self._items) - 1))
         # сенсорный экран: ничего не подсвечиваем клавиатурно, пока не нажаты ↑/↓
-        if self.mode == 'effects':
+        if self.mode in ('effects', 'scale'):
             # неоном горит только строка текущего активного эффекта;
             # кнопка «Назад» не подсвечивается
             for i, mi in enumerate(self._items):
@@ -380,18 +608,61 @@ class MenuWidget(FloatLayout):
         self._sel = -1
         self.rebuild()
 
+    def _open_offset(self):
+        """Экран задержки аудио: кнопки -100 / +100 мс, диапазон -500 .. +500."""
+        self.mode = 'offset'
+        self.status = 'Задержка звука: %d мс' % self.audio_offset_ms
+        self._sel = -1
+        self.rebuild()
+
+    def _open_scale(self):
+        """Экран дополнительного масштаба: кнопки -100% / +100%, диапазон -50% .. +100%."""
+        self.mode = 'scale'
+        try:
+            self.on_scale_mode(True)
+        except Exception:
+            pass
+        self.status = 'Масштаб: %d%%' % self.user_scale_pct
+        self._sel = -1
+        self.rebuild()
+
     def _open_options(self):
-        """Войти в подменю «Опции»: пункт «Звук» + кнопка «Назад»."""
+        """Войти в раздел «Настройки»: 3 подраздела + кнопка «На назад»."""
         self.mode = 'options'
-        self.status = 'Опции'
+        self.status = 'Настройки'
+        self._sel = -1
+        self.rebuild()
+
+    def _open_about(self):
+        """Экран «Об игре»: текст информации + кнопка «Назад»."""
+        self.mode = 'about'
+        self.status = 'О игре'
         self._sel = -1
         self.rebuild()
 
     def back(self):
         # защита от сквозного/двойного нажатия
         self._touch_lock_until = time.monotonic() + 0.30
+        if self.mode == 'about':
+            self.mode = 'main'
+            self.status = self._track_status()
+            self._sel = -1
+            self.rebuild()
+            return
         if self.mode == 'main':
             self.on_exit()
+            return
+        # из разделов настроек возвращаемся в «Настройки»
+        if self.mode in ('sound', 'offset', 'scale'):
+            if self.mode == 'scale':
+                try:
+                    self.on_scale_mode(False)
+                except Exception:
+                    pass
+            self.mode = 'options'
+            self.status = 'Настройки'
+            self._sel = -1
+            self.rebuild()
             return
         # из подменю Эффекты игра НЕ закрывается: вызываем on_exit_effects
         # (если задан) и возвращаемся в главное меню.
@@ -417,6 +688,73 @@ class MenuWidget(FloatLayout):
             self.volume_slider.value = self.volume
         try:
             self.on_volume(self.volume)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ #
+    # Настройки: задержка аудио и масштаб объектов
+    # ------------------------------------------------------------------ #
+    def _offset_inc(self):
+        self.audio_offset_ms = min(OFFSET_MAX, self.audio_offset_ms + OFFSET_STEP)
+        self._refresh_offset_label()
+        self.status = 'Задержка звука: %d мс' % self.audio_offset_ms
+        try:
+            self.on_offset_change(self.audio_offset_ms)
+        except Exception:
+            pass
+
+    def _offset_dec(self):
+        self.audio_offset_ms = max(OFFSET_MIN, self.audio_offset_ms - OFFSET_STEP)
+        self._refresh_offset_label()
+        self.status = 'Задержка звука: %d мс' % self.audio_offset_ms
+        try:
+            self.on_offset_change(self.audio_offset_ms)
+        except Exception:
+            pass
+
+    def _refresh_offset_label(self):
+        if getattr(self, 'offset_lbl', None) is not None:
+            self.offset_lbl.text = '%d мс' % self.audio_offset_ms
+
+    def _scale_inc(self):
+        self.user_scale_pct = min(SCALE_MAX, self.user_scale_pct + SCALE_STEP)
+        self._refresh_scale_label()
+        self.status = 'Масштаб: %d%%' % self.user_scale_pct
+        try:
+            self.on_scale_change(self.user_scale_pct)
+        except Exception:
+            pass
+
+    def _scale_dec(self):
+        self.user_scale_pct = max(SCALE_MIN, self.user_scale_pct - SCALE_STEP)
+        self._refresh_scale_label()
+        self.status = 'Масштаб: %d%%' % self.user_scale_pct
+        try:
+            self.on_scale_change(self.user_scale_pct)
+        except Exception:
+            pass
+
+    def _refresh_scale_label(self):
+        if getattr(self, 'scale_lbl', None) is not None:
+            self.scale_lbl.text = '%d%%' % self.user_scale_pct
+
+    def _offset_reset(self):
+        """Сброс задержки звука в 0 мс и вызов on_offset_change(0)."""
+        self.audio_offset_ms = 0
+        self._refresh_offset_label()
+        self.status = 'Задержка звука: 0 мс'
+        try:
+            self.on_offset_change(0)
+        except Exception:
+            pass
+
+    def _scale_reset(self):
+        """Сброс масштаба в 0% и вызов on_scale_change(0)."""
+        self.user_scale_pct = 0
+        self._refresh_scale_label()
+        self.status = 'Масштаб: 0%'
+        try:
+            self.on_scale_change(0)
         except Exception:
             pass
 
@@ -471,6 +809,74 @@ class MenuWidget(FloatLayout):
         )
         self.vib_switch.bind(active=self._on_vib_switch)
         self.add_widget(self.vib_switch)
+
+    def _build_offset_controls(self):
+        """Крупное значение задержки аудио + квадратные неоновые кнопки ±100 мс."""
+        w = getattr(self, 'offset_lbl', None)
+        if w is not None:
+            try:
+                self.remove_widget(w)
+            except Exception:
+                pass
+        self.offset_lbl = Label(
+            text='%d мс' % self.audio_offset_ms,
+            font_size=_sc(34),
+            size_hint=(None, None), size=(_sc(260), _sc(48)),
+            pos_hint={'center_x': 0.5, 'center_y': 0.72},
+        )
+        self.add_widget(self.offset_lbl)
+        self._neon_squares_clear()
+        size = _sc(88)
+        gap = _sc(20)
+        cy = Window.height * 0.52
+        cx = Window.width * 0.5
+        x1 = cx - size - gap * 0.5
+        x2 = cx + gap * 0.5
+        self._neon_squares_add('-100\nмс', self._offset_dec, x1 + size * 0.5, cy, size)
+        self._neon_squares_add('+100\nмс', self._offset_inc, x2 + size * 0.5, cy, size)
+
+    def _build_scale_controls(self):
+        """Крупное значение масштаба + квадратные неоновые кнопки ±10 %.
+        Весь блок управления — в левой части экрана (центр ≈ 0.32 * Window.width);
+        правая половина (x > 0.55 * Window.width) остаётся свободной.
+        """
+        w = getattr(self, 'scale_lbl', None)
+        if w is not None:
+            try:
+                self.remove_widget(w)
+            except Exception:
+                pass
+        self.scale_lbl = Label(
+            text='%d%%' % self.user_scale_pct,
+            font_size=_sc(34),
+            size_hint=(None, None), size=(_sc(260), _sc(48)),
+            pos_hint={'center_x': 0.30, 'center_y': 0.72},
+        )
+        self.add_widget(self.scale_lbl)
+        self._neon_squares_clear()
+        size = _sc(88)
+        gap = _sc(20)
+        cy = Window.height * 0.52
+        cx = Window.width * 0.30
+        x1 = cx - size - gap * 0.5
+        x2 = cx + gap * 0.5
+        self._neon_squares_add('-10\n%', self._scale_dec, x1 + size * 0.5, cy, size)
+        self._neon_squares_add('+10\n%', self._scale_inc, x2 + size * 0.5, cy, size)
+
+    def _neon_squares_clear(self):
+        """Удалить старые квадратные неоновые кнопки перед перестроением."""
+        for sq in getattr(self, '_neon_squares', []):
+            try:
+                self.remove_widget(sq)
+            except Exception:
+                pass
+        self._neon_squares = []
+
+    def _neon_squares_add(self, text, action, cx, cy, size):
+        """Добавить одну квадратную неоновую кнопку."""
+        sq = _NeonSquare(text=text, action=action, cx=cx, cy=cy, size=size, menu=self)
+        self.add_widget(sq)
+        self._neon_squares.append(sq)
 
     def _on_volume_slider(self, instance, value):
         """Слайдер громкости: колбэк приложения (звук управляется через Kivy Sound)."""
@@ -540,6 +946,27 @@ class MenuWidget(FloatLayout):
         # кулдаун защиты от сквозного/двойного нажатия (сенсорный экран)
         self._touch_lock_until = time.monotonic() + 0.30
 
+    def _press_menu_item(self, mi, idx):
+        """Щелчок + вспышка яркости текста пункта; срабатывание после вспышки."""
+        self._touch_lock_until = time.monotonic() + 0.30
+        _click_play(self.volume)
+        mi._pressed = True
+        mi._redraw()
+        if mi._press_event is not None:
+            mi._press_event.cancel()
+        mi._press_event = Clock.schedule_once(
+            lambda dt: self._release_menu_item(mi, idx), 0.12)
+
+    def _release_menu_item(self, mi, idx):
+        mi._press_event = None
+        mi._pressed = False
+        try:
+            mi._redraw()
+        except Exception:
+            pass
+        # срабатывание пункта после короткой вспышки
+        self.activate(idx)
+
     # ------------------------------------------------------------------ #
     # Клавиатурный ввод
     # ------------------------------------------------------------------ #
@@ -599,7 +1026,7 @@ class MenuWidget(FloatLayout):
             x, y = mi.pos
             w, h = mi.size
             if x - pad <= touch.x <= x + w + pad and y - pad <= touch.y <= y + h + pad:
-                self.activate(i)
+                self._press_menu_item(mi, i)
                 return True
         return True
 
@@ -629,3 +1056,32 @@ class MenuWidget(FloatLayout):
         # --- пульсация неонового заголовка "SOUNDGRIP" (всегда) ---
         self._fx_clock += _dt
         self.title_color.a = 0.85 + 0.15 * math.sin(self._fx_clock * 2.0)  # 0.7 .. 1.0
+
+        # --- экран «Об игре»: центрированный блок текста неоном ---
+        if self.mode == 'about':
+            if self._about_textures is None:
+                self._about_textures = []
+                lines = [
+                    ('SoundGrip  v0.1', COL_NEON_CYAN, True),
+                    ('Разработал — IGzort', COL_NEON_WHITE, False),
+                    ('Музыка — ParagonX9, Sparkler', COL_NEON_WHITE, False),
+                ]
+                for text, color, bold in lines:
+                    cl = CoreLabel(text=text, font_size=_sc(24), bold=bold)
+                    cl.refresh()
+                    self._about_textures.append(
+                        (cl.texture, cl.texture.size, color))
+            cx = Window.width * 0.5
+            cy = Window.height * 0.55
+            line_h = _sc(34)
+            total_h = len(self._about_textures) * line_h
+            start_y = cy + total_h * 0.5
+            with self.canvas.before:
+                for i, (tex, size, color) in enumerate(self._about_textures):
+                    Color(*color)
+                    Rectangle(
+                        texture=tex,
+                        pos=(cx - size[0] * 0.5,
+                             start_y - i * line_h - size[1] * 0.5),
+                        size=size,
+                    )
