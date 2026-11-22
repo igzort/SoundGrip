@@ -52,7 +52,7 @@ from kivy.clock import Clock
 from kivy.core.audio import SoundLoader
 from kivy.core.window import Window
 from kivy.core.text import Label as CoreLabel
-from kivy.graphics import (Color, Line, Mesh, PopMatrix, PushMatrix, Rectangle,
+from kivy.graphics import (Color, Line, Mesh, PopMatrix, PushMatrix, Quad, Rectangle,
                            RenderContext, RoundedRectangle, Scale, Translate)
 from kivy.properties import ListProperty, NumericProperty
 from kivy.uix.boxlayout import BoxLayout
@@ -64,7 +64,7 @@ from kivy.uix.switch import Switch
 from kivy.uix.widget import Widget
 from effects import (ParticleFx, SHAPE_CUBE_WIRE,
                      SHAPE_GENESIS_STAR, SHAPE_WATER, STAR_CUSTOM, WATER)
-from menu import MenuWidget, COL_NEON_CYAN
+from menu import MenuWidget, COL_NEON_CYAN, COL_NEON_SUBTLE, _click_play
 import tracks as tracklib
 
 # --- аудио-провайдеры -----------------------------------------------------------
@@ -897,6 +897,112 @@ class PerfectBar(Widget):
                          0.9 if frac > 0.0 else 0.0)
 
 
+class PauseMenuItem(Widget):
+    """Пункт меню паузы в стиле MenuItem (menu.py): текст COL_NEON_SUBTLE,
+    размер _sc(20), без рамок, фона и стандартной обводки Kivy Button.
+    Мгновенная вспышка при тапе + вызов колбэка."""
+
+    def __init__(self, menu, text, cb, **kwargs):
+        super().__init__(**kwargs)
+        self._menu = menu
+        self._cb = cb
+        self._last_press = 0.0
+        self._pressed = False
+        self._flash_rects = []
+        self._label = Label(
+            text=text,
+            font_size=_sc(20),
+            bold=True,
+            italic=True,
+            color=COL_NEON_SUBTLE,
+            size_hint=(None, None),
+        )
+        self.add_widget(self._label)
+        self.bind(pos=self._relayout, size=self._relayout)
+        self._label.bind(texture_size=self._relayout)
+        Clock.schedule_once(lambda _dt: self._relayout(), 0)
+
+    def _relayout(self, *args):
+        """Текст по центру пункта; размер пункта задаёт контейнер."""
+        lw, lh = self._label.texture_size
+        self._label.size = (lw, lh)
+        self._label.pos = (
+            self.x + max(0.0, (self.width - lw) / 2.0),
+            self.y + max(0.0, (self.height - lh) / 2.0),
+        )
+        self._redraw()
+
+    def _redraw(self, *args):
+        """Перерисовать неоновую вспышку с актуальными координатами текста."""
+        for r in list(self._flash_rects):
+            try:
+                self.canvas.after.remove(r)
+            except Exception:
+                pass
+        self._flash_rects.clear()
+
+        if not self._pressed:
+            return
+
+        tex = self._label.texture
+        if tex is None:
+            return
+
+        tw, th = tex.size
+        lx, ly = self._label.pos
+        offsets = ((-2, 0), (2, 0), (0, -2), (0, 2),
+                   (-1, -1), (-1, 1), (1, -1), (1, 1))
+
+        with self.canvas.after:
+            Color(1.0, 1.0, 1.0, 1.0)
+            for dx, dy in offsets:
+                self._flash_rects.append(
+                    Rectangle(texture=tex, pos=(lx + dx, ly + dy),
+                              size=(tw, th))
+                )
+            self._flash_rects.append(
+                Rectangle(texture=tex, pos=(lx, ly), size=(tw, th))
+            )
+
+    def press(self):
+        """Вспышка при нажатии и отложенный вызов колбэка."""
+        now = time.monotonic()
+        if now - self._last_press < 0.30:
+            return
+        self._last_press = now
+
+        # UI-щелчок, как в главном меню (menu.py)
+        _click_play(1.0)
+
+        # Включить подсветку и перерисовать сразу с текущими координатами
+        self._pressed = True
+        self._label.color = (1.0, 1.0, 1.0, 1.0)
+        self._label.texture_update()
+        self._redraw()
+
+        # Убрать подсветку через 0.1 с
+        Clock.schedule_once(self._clear_flash, 0.1)
+
+        # Колбэк после подсветки, как в menu.py — игрок успевает увидеть вспышку
+        if self._cb is not None:
+            Clock.schedule_once(lambda _dt: self._cb(), 0.10)
+
+        self._menu._lock()
+
+    def _clear_flash(self, dt):
+        """Убрать неоновую вспышку и вернуть обычное состояние."""
+        self._pressed = False
+        self._label.color = COL_NEON_SUBTLE
+        self._label.texture_update()
+        self._redraw()
+
+    def on_touch_down(self, touch):
+        if self.collide_point(touch.x, touch.y):
+            self.press()
+            return True
+        return False
+
+
 class PauseMenu(FloatLayout):
     """Пауза: ПОЛНОЭКРАННЫЙ слой затемнения rgba(0,0,0,0.65) + строго
     центральная неоновая панель (PAUSE_W×PAUSE_H, pos_hint 0.5/0.5).
@@ -937,98 +1043,73 @@ class PauseMenu(FloatLayout):
                                 size=(PAUSE_W, PAUSE_H),
                                 pos_hint={'center_x': 0.5, 'center_y': 0.5},
                                 padding=28, spacing=PAUSE_BTN_GAP)
-        # фон панели + неоновая рамка ЖИВУТ НА ПАНЕЛИ -> всегда симметрично
-        # её обрамляют. Фон -- глубокий полупрозрачный ЧЁРНЫЙ: сферы поля
-        # слегка просвечивают (глубина), но текст читается идеально.
+        # фон панели: глубокий полупрозрачный ЧЁРНЫЙ без неоновой рамки и обводки
         with self._panel.canvas.before:
             Color(0, 0, 0, 0.55)
             self._bg_rect = RoundedRectangle(pos=self._panel.pos,
                                              size=self._panel.size,
                                              radius=[16.0, 16.0, 16.0, 16.0])
-            # яркая неоновая линия вплотную к чёрной панели
-            Color(*PERFECT_RGB, 1.0)
-            self._border = Line(width=_sc(2), rounded_rectangle=(
-                self._panel.x, self._panel.y,
-                self._panel.width, self._panel.height, _sc(16.0)))
-        self._panel.bind(pos=self._sync_border, size=self._sync_border)
+        # неоновая рамка цвета COL_NEON_SUBTLE поверх фона панели
+        with self._panel.canvas.after:
+            Color(*COL_NEON_SUBTLE)
+            self._border = Line(rounded_rectangle=(self._panel.x, self._panel.y,
+                                                   self._panel.width, self._panel.height,
+                                                   _sc(14)), width=_sc(1.6))
+        self._panel.bind(pos=self._sync_bg, size=self._sync_bg)
+        self._items = []
+        self._touch_lock_until = 0.0
         self.add_widget(self._panel)
         self.show_main()
-        print('[SoundGrip] PauseMenu NEON v3 активна (%s): панель rgba(0,0,0,0.55), '
-              'кнопки CAPS bold+italic 24 PERFECT_RGB, ПАУЗА 52 белая'
-              % __file__)
+        print('[SoundGrip] PauseMenu активна (%s): оверлей rgba(0,0,0,0.65), '
+              'панель rgba(0,0,0,0.55) без неоновой рамки, пункты в стиле '
+              'MenuItem (COL_NEON_SUBTLE, _sc(20))' % __file__)
 
     def _sync_dim(self, *_a):
         """Тёмный оверлей (0,0,0,0.65) всегда ровно по размеру экрана."""
         self._dim.pos = self.pos
         self._dim.size = self.size
 
-    def _sync_border(self, *_a):
-        """Подложка и неоновая рамка следуют за панелью ОДНОВРЕМЕННО."""
+    def _sync_bg(self, *_a):
+        """Фон панели и неоновая рамка следуют за панелью."""
         self._bg_rect.pos = self._panel.pos
         self._bg_rect.size = self._panel.size
-        self._border.rounded_rectangle = (
-            self._panel.x, self._panel.y,
-            self._panel.width, self._panel.height, 16.0)
+        self._border.rounded_rectangle = (self._panel.x, self._panel.y,
+                                          self._panel.width, self._panel.height,
+                                          _sc(14))
 
-    def _mk(self, text, cb, font=_sc(24)):
-        """Неоновая кнопка: ЗАГЛАВНЫЕ + bold + italic, цвет неон-голубой.
+    def _lock(self):
+        """Защита от сквозного/двойного нажатия на 0.30 с (как в главном меню)."""
+        self._touch_lock_until = time.monotonic() + 0.30
 
-        Отклик нажатия: краткое гашение альфа-канала (1.0 -> 0.45),
-        на отпускании кнопка вспыхивает обратно и срабатывает колбэк.
-        """
-        b = Button(text=text.upper(), size_hint=(1, None), height=PAUSE_BTN_H,
-                   background_normal='', background_down='',
-                   background_color=(0, 0, 0, 0),
-                   color=COL_NEON_CYAN, font_size=font,
-                   bold=True, italic=True)
-        b.bind(on_press=lambda *_a: setattr(b, 'opacity', 0.45))
-        b.bind(on_release=lambda *_a: setattr(b, 'opacity', 1.0))
-        if cb is not None:
-            b.bind(on_release=lambda *a: cb())
-        return b
+    def _add_item(self, text, cb):
+        item = PauseMenuItem(self, text, cb,
+                             size_hint=(1, None), height=PAUSE_BTN_H)
+        self._panel.add_widget(item)
+        self._items.append(item)
+        return item
 
     def show_main(self):
-        """Слой 1: огромный белый заголовок ПАУЗА + 4 неоновые кнопки."""
+        """Слой 1: заголовок ПАУЗА + 4 пункта меню (стиль MenuItem)."""
         self._panel.clear_widgets()
+        self._items = []
         self._panel.add_widget(Label(text='ПАУЗА', size_hint=(1, None),
-                                     height=_sc(64), font_size=_sc(52),
+                                     height=_sc(64), font_size=_sc(20),
                                      bold=True, italic=True,
-                                     color=(1, 1, 1, 1)))
-        self._panel.add_widget(self._mk('ПРОДОЛЖИТЬ', self.on_resume))
-        self._panel.add_widget(self._mk('НАСТРОЙКИ ЗВУКА', self.on_settings))
-        self._panel.add_widget(self._mk('ГЛАВНОЕ МЕНЮ', self.on_main_menu))
-        self._panel.add_widget(self._mk('ВЫХОД ИЗ ИГРЫ', self.on_quit))
+                                     color=COL_NEON_SUBTLE))
+        self._add_item('Продолжить', self.on_resume)
+        self._add_item('Настройки звука', self.on_settings)
+        self._add_item('Главное меню', self.on_main_menu)
+        self._add_item('Выход из игры', self.on_quit)
 
     def show_sound(self):
-        """Слой 2: <Звук> поверх паузы -- уровень + Тише/Громче/Назад."""
-        self._panel.clear_widgets()
-        self._vol_lbl = Label(text='ГРОМКОСТЬ: %d%%'
-                              % round(self._on_volume_get() * 100),
-                              size_hint=(1, None), height=_sc(64), font_size=_sc(32),
-                              bold=True, italic=True,
-                              color=COL_NEON_CYAN)
-        self._panel.add_widget(self._vol_lbl)
-        self._panel.add_widget(
-            self._mk('ТИШЕ  -', lambda: self._bump(-PAUSE_VOL_STEP)))
-        self._panel.add_widget(
-            self._mk('ГРОМЧЕ +', lambda: self._bump(+PAUSE_VOL_STEP)))
-        self._panel.add_widget(self._mk('<- НАЗАД', self.show_main))
+        """Слой 2: <Звук> поверх паузы — громкость, вибрация, Назад.
 
-    def _bump(self, delta):
-        """±громкость: игра применяет, метка обновляется сразу."""
-        self._on_volume_delta(delta)
-        if self._vol_lbl is not None:
-            self._vol_lbl.text = 'ГРОМКОСТЬ: %d%%' % round(
-                self._on_volume_get() * 100)
-
-    def show_sound(self):
-        """Слой 2: <Звук> поверх паузы — слайдер громкости, %, вибрация, Назад.
-
-        Выглядит и работает как экран «Звук» из главного меню (интерактивный
-        Slider, процент громкости, переключатель Вибрация: ON/OFF; без
-        грубых кнопок +/-).
+        Минималистичный стиль без рамок и стандартных Kivy Button. Ползунок
+        громкости, переключатель вибрации и кнопка «Назад» работают на
+        Android через касание.
         """
         self._panel.clear_widgets()
+        self._items = []
         vol = max(0.0, min(1.0, float(self._on_volume_get())))
 
         # контент, центрированный на плашке паузы (как экран «Звук» в меню)
@@ -1038,7 +1119,7 @@ class PauseMenu(FloatLayout):
             text='ГРОМКОСТЬ: %d%%' % round(vol * 100),
             size_hint=(1, None), height=_sc(64),
             font_size=_sc(32), bold=True, italic=True,
-            color=COL_NEON_CYAN,
+            color=COL_NEON_SUBTLE,
             pos_hint={'center_x': 0.5, 'center_y': 0.72},
         )
         content.add_widget(self._vol_lbl)
@@ -1065,7 +1146,7 @@ class PauseMenu(FloatLayout):
         self._vib_lbl = Label(
             text='Вибрация: %s' % ('ON' if vib_enabled else 'OFF'),
             font_size=_sc(18), size_hint=(None, None), size=(_sc(220), _sc(28)),
-            color=COL_NEON_CYAN,
+            color=COL_NEON_SUBTLE,
             pos_hint={'center_x': 0.5, 'center_y': 0.50},
         )
         content.add_widget(self._vib_lbl)
@@ -1086,12 +1167,41 @@ class PauseMenu(FloatLayout):
         vib_switch.bind(active=_on_vib)
         content.add_widget(vib_switch)
 
-        btn_back = self._mk('<- НАЗАД', self.show_main)
-        btn_back.size_hint = (0.7, None)
-        btn_back.pos_hint = {'center_x': 0.5, 'y': 0.10}
+        btn_back = PauseMenuItem(
+            self, 'Назад', self.show_main,
+            size_hint=(0.7, None), height=PAUSE_BTN_H,
+            pos_hint={'center_x': 0.5, 'y': 0.10},
+        )
         content.add_widget(btn_back)
+        self._items.append(btn_back)
 
         self._panel.add_widget(content)
+
+    def on_touch_down(self, touch):
+        """Обработка касания по аналогу MenuWidget.on_touch_down (menu.py).
+
+        1. Интерактивные дети (Slider, Switch) получают касание первыми.
+        2. Пункт меню (и «Назад») срабатывает мгновенно с первого касания
+           с запасом хитбокса pad = _sc(24.0) под палец; колбэк вызывается
+           сразу при касании.
+        3. Возвращает True, чтобы тач не проваливался сквозь слой паузы
+           в игровой процесс.
+        """
+        if time.monotonic() < self._touch_lock_until:
+            return True
+        # стандартные виджеты Kivy (Slider, Switch) получают касание первыми
+        if super().on_touch_down(touch):
+            return True
+        # любой пункт меню (и «Назад») с запасом хитбокса под палец
+        pad = _sc(24.0)
+        for item in self._items:
+            lx, ly = item.to_widget(touch.x, touch.y)
+            if -pad <= lx <= item.width + pad and -pad <= ly <= item.height + pad:
+                item.press()
+                return True
+        # тач гасится на слое паузы, не проваливается в игру
+        return True
+
 
 class GameWidget(FloatLayout):
     """Игровое поле: кик-ноты из JSON, тап, сферы Genesis, HUD."""
@@ -1185,6 +1295,13 @@ class GameWidget(FloatLayout):
         self.add_widget(self._score_lbl)
         self.bind(size=self._layout_bar, pos=self._layout_bar)
         self._layout_bar()
+
+        # --- неоновая шестерёнка «Пауза» (правый верхний угол) ---------------
+        self._gear = Widget(size_hint=(None, None), size=(_sc(32), _sc(32)))
+        self._gear_drawings = []   # инструкции шестерёнки на canvas.after (для очистки)
+        self.add_widget(self._gear)
+        self.bind(size=self._layout_gear, pos=self._layout_gear)
+        self._layout_gear()
 
         self.fx = ParticleFx(size_hint=(1, 1))
         self.add_widget(self.fx)
@@ -1528,12 +1645,14 @@ class GameWidget(FloatLayout):
             self.state = 'paused'
             self.is_paused = True
             self.show_pause_menu()
+            self._update_gear_visibility()
         elif self.state == 'paused':
             self.is_paused = False
             self.hide_pause_menu()
             self._last_mouse = None    # свайп через паузу не тяет след
             self._cur_now = None       # путь сфер -- строго с pause_time
             self.start_track()          # резюм: unpause (ПК) или reload+seek
+            self._update_gear_visibility()
 
     def _seek_resume(self, sound):
         """Стартовая позиция свежезагруженного звука (зовётся со следующего
@@ -2177,6 +2296,76 @@ class GameWidget(FloatLayout):
                                self.height - PERFECT_BAR_MARGIN
                                - self._score_lbl.height)
 
+    def _layout_gear(self, *_a):
+        """Шестерёнка паузы прижимается к правому верхнему углу."""
+        pad = _sc(20)
+        self._gear.pos = (self.width - self._gear.width - pad,
+                          self.height - self._gear.height - pad)
+        self._draw_gear()
+
+    def _draw_gear(self):
+        """Плоская сплошная 8-зубая иконка шестерёнки на canvas.after GameWidget."""
+        # Удаляем старую отрисовку шестерёнки с canvas.after
+        for ins in self._gear_drawings:
+            self.canvas.after.remove(ins)
+        self._gear_drawings.clear()
+
+        cx = self.width - _sc(36)    # центр строго от размеров GameWidget
+        cy = self.height - _sc(36)
+        R_out = _sc(16.0)
+        R_in = _sc(11.8)
+        r_hole = _sc(6.6)
+        step = math.pi / 4
+        base_r = R_in - _sc(0.6)
+        base_w = 0.44 * step
+        tip_w = 0.34 * step
+
+        instructions = []
+        with self.canvas.after:
+            c = Color(*COL_NEON_SUBTLE)
+            instructions.append(c)
+            # Кольцо тела шестерёнки (оставляет пустое отверстие радиуса r_hole в центре)
+            ring = Line(circle=(cx, cy, (R_in + r_hole) * 0.5),
+                        width=(R_in - r_hole) * 0.5, cap='none')
+            instructions.append(ring)
+            # 8 трапециевидных зубьев под углами k * pi / 4
+            for k in range(8):
+                a = k * step
+                hb = base_w * 0.5
+                ht = tip_w * 0.5
+                bx1 = cx + base_r * math.cos(a - hb)
+                by1 = cy + base_r * math.sin(a - hb)
+                bx2 = cx + base_r * math.cos(a + hb)
+                by2 = cy + base_r * math.sin(a + hb)
+                tx1 = cx + R_out * math.cos(a - ht)
+                ty1 = cy + R_out * math.sin(a - ht)
+                tx2 = cx + R_out * math.cos(a + ht)
+                ty2 = cy + R_out * math.sin(a + ht)
+                q = Quad(points=[bx1, by1, bx2, by2, tx2, ty2, tx1, ty1])
+                instructions.append(q)
+        self._gear_drawings = instructions
+
+    def _update_gear_visibility(self):
+        """Шестёрка видна только во время активного геймплея (state == 'playing')."""
+        if self.state == 'playing':
+            self._draw_gear()
+        else:
+            for ins in self._gear_drawings:
+                self.canvas.after.remove(ins)
+            self._gear_drawings.clear()
+
+    def _gear_hit(self, touch):
+        """Попадание касания в зону шестерёнки с комфортным запасом (~_sc(48)).
+        Работает только во время геймплея: при попадании переключает паузу."""
+        if self.state != 'playing':
+            return False
+        g = self._gear
+        pad = _sc(48)
+        if abs(touch.x - g.center_x) <= pad and abs(touch.y - g.center_y) <= pad:
+            self.toggle_pause()
+            return True
+        return False
+
     def _add_score(self, n=SCORE_PER_CUT):
         """Начислить очки за разрезанную фигуру и обновить счёт сверху."""
         self._score += n
@@ -2237,6 +2426,9 @@ class GameWidget(FloatLayout):
             # пауза: тачи ловит ТОЛЬКО окно паузы; клик мимо кнопок -- игнор
             # (сферы в паузе не режем, случайно не резюмим)
             return super().on_touch_down(touch)
+        # шестерёнка паузы (правый верхний угол) — только во время геймплея
+        if self._gear_hit(touch):
+            return True
         if super().on_touch_down(touch):
             return True
         if getattr(touch, 'button', None) not in (None, 'left', 'touch'):
@@ -2703,8 +2895,9 @@ class GameWidget(FloatLayout):
         self._end_score_lbl = None
 
     def _update_hud(self):
-        """HUD обновляется сам из виджетов: подписи синхрона больше нет."""
-        return
+        """HUD обновляется сам из виджетов: подписи синхрона больше нет.
+        Поддерживает видимость неоновой шестерёнки паузы (только в геймплее)."""
+        self._update_gear_visibility()
 
 
 class RhythmSlasherApp(App):
