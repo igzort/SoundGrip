@@ -2101,3 +2101,312 @@ class ParticleFx(FloatLayout):
         self._flush()
         self._dirty = False
 
+
+# =====================================================================
+# FinishBlackHoleEffect — 3-секундный GPU-финиш уровня (чёрная дыра)
+# =====================================================================
+
+FINISH_BLACKHOLE_VS = '''$HEADER$
+varying vec2 v_uv;
+void main(void) {
+    v_uv = vTexCoords0;
+    gl_Position = projection_mat * modelview_mat * vec4(vPosition, 0.0, 1.0);
+}
+'''
+
+FINISH_BLACKHOLE_FS = '''$HEADER$
+uniform vec2 u_resolution;      // размер экрана в пикселях
+uniform vec2 u_touch_pos;       // центр эффекта в пикселях (центр экрана)
+uniform float u_effect_timer;   // 0.0 .. 3.0 сек
+
+varying vec2 v_uv;
+
+float random(vec2 st) {
+    return fract(sin(dot(st.xy, vec2(12.9898, 78.233))) * 43758.5453);
+}
+
+vec3 getStars(vec2 starP) {
+    // Три плотных слоя звёзд для богатого вихря вокруг Чёрной Дыры
+    vec2 grid = floor(starP * 28.0);
+    vec2 subgrid = fract(starP * 28.0) - 0.5;
+    float h = random(grid);
+    float star = (h > 0.78) ? smoothstep(0.06 + 0.10 * random(grid + 10.0), 0.0, length(subgrid)) : 0.0;
+
+    // Второй слой — ещё плотнее
+    vec2 grid2 = floor(starP * 52.0);
+    vec2 subgrid2 = fract(starP * 52.0) - 0.5;
+    float h2 = random(grid2);
+    float star2 = (h2 > 0.78) ? smoothstep(0.06 + 0.10 * random(grid2 + 10.0), 0.0, length(subgrid2)) : 0.0;
+
+    float s = max(star, star2 * 0.6);
+
+    // Голубой неон (контраст с оранжевым кольцом аккреции)
+    float r2 = random(grid + vec2(1.0, 0.0));
+    vec3 neonCyan = mix(vec3(0.08, 0.68, 1.0), vec3(0.55, 0.95, 1.0), r2) * 1.45;
+    vec3 color = neonCyan * (0.7 + 0.3 * random(grid + vec2(1.0, 0.0)));
+    return color * s;
+}
+
+void main(void) {
+    // Положение фрагмента в пикселях (из UV × разрешения)
+    float resY = max(u_resolution.y, 1.0);
+    vec2 fragCoord = v_uv * u_resolution;
+    vec2 p = (fragCoord - u_touch_pos) / resY;
+
+    float originalDist = length(p);
+    float angle = atan(p.y, p.x);
+
+    // Фазы таймера (Genesis)
+    float t_spawn = smoothstep(0.0, 0.85, u_effect_timer);
+    float t_die = 0.0;
+    float r_event_horizon = 0.40 * t_spawn;
+
+    // Формула гравитационного линзирования и закручивания (Genesis)
+    float lensFactor = 0.02 * t_spawn * (1.0 - t_die) / (originalDist - r_event_horizon + 0.008);
+    float swirl = (0.55 / (originalDist - r_event_horizon + 0.02)) * 2.4 * t_spawn * (1.0 - t_die);
+
+    // Звёзды с линзированием и закручиванием вокруг центра ЧД
+    vec2 starP = vec2(cos(angle + swirl + u_effect_timer * 0.18), sin(angle + swirl + u_effect_timer * 0.18)) * (originalDist + lensFactor);
+    vec3 stars = getStars(starP);
+
+    // Аккреционное кольцо — огненно-золотое свечение у кромки горизонта событий
+    float diskGlow = (0.016 * t_spawn * (1.0 - t_die)) / (originalDist - r_event_horizon + 0.004);
+    diskGlow *= smoothstep(r_event_horizon + 0.16, r_event_horizon, originalDist);
+
+    // Сборка цвета
+    vec3 color = vec3(0.0);
+    if (originalDist < r_event_horizon) {
+        // Внутри горизонта событий — абсолютно чёрный
+        color = vec3(0.0, 0.0, 0.0);
+    } else {
+        // Снаружи — звёзды + аккреционное кольцо
+        color = stars + vec3(1.0, 0.42, 0.08) * diskGlow * 2.2;
+    }
+
+    // Плавное раскрытие внешнего фона ЧД в первые 0.70 сек,
+    // сквозь который просвечивают затухающие голубые лучи гиперпрыжка.
+    float bgAlpha = smoothstep(0.0, 0.70, u_effect_timer);
+    float bhMask = step(originalDist, r_event_horizon);
+    float ringMask = clamp(diskGlow * 2.5, 0.0, 1.0);
+    float outAlpha = clamp(max(max(bhMask, ringMask), bgAlpha), 0.0, 1.0);
+    // Premultiplied alpha для Kivy (GL_ONE, GL_ONE_MINUS_SRC_ALPHA).
+    vec3 outColor = (originalDist < r_event_horizon) ? vec3(0.0) : (color * outAlpha);
+    gl_FragColor = vec4(outColor, outAlpha);
+}
+'''
+
+
+class FinishBlackHoleEffect(Widget):
+    """3-секундный GPU-финиш уровня на базе шейдера чёрной дыры.
+
+    Без начальной вспышки и без расходящейся волны.
+    Фазы таймера (u_effect_timer 0.0 .. 3.0 сек):
+      * 0.0–1.4 с — прямое закручивание по часовой стрелке,
+        чёрная дыра раскрывается (t_spawn растёт 0→1 за первые 0.55 с).
+      * 1.4–3.0 с — обратное раскручивание и схлопывание:
+        spinDir плавно переходит 1.0 → -1.35, звёзды и диск раскручиваются
+        обратно, а r_event_horizon сжимается в ноль.
+    Внутри горизонта событий — чистый чёрный цвет vec4(0.0, 0.0, 0.0, 1.0).
+    """
+
+    def __init__(self, **kwargs):
+        self._mesh = None
+        self.size_hint = (None, None)
+        super().__init__(**kwargs)
+        self.canvas = RenderContext(
+            vs=FINISH_BLACKHOLE_VS,
+            fs=FINISH_BLACKHOLE_FS,
+            use_parent_projection=True,
+            use_parent_modelview=True,
+        )
+        if not self.canvas.shader.success:
+            print("FinishBlackHoleEffect shader compile failed")
+        self._timer = 0.0
+        self._duration = 3.0
+        self._build_mesh()
+        self.bind(pos=self.on_size)
+        Clock.schedule_interval(self._update, 1.0 / 60.0)
+
+    def _build_mesh(self):
+        """Создаёт (или обновляет вершины) полноэкранный квад под размер виджета."""
+        if self.canvas is None:
+            return
+        w = float(self.width)
+        h = float(self.height)
+        verts = [
+            0.0, 0.0, 0.0, 0.0,
+            w, 0.0, 1.0, 0.0,
+            w, h, 1.0, 1.0,
+            0.0, h, 0.0, 1.0,
+        ]
+        if self._mesh is None:
+            with self.canvas:
+                self._mesh = Mesh(
+                    vertices=verts,
+                    indices=[0, 1, 2, 0, 2, 3],
+                    fmt=[(b'vPosition', 2, 'float'), (b'vTexCoords0', 2, 'float')],
+                    mode='triangles',
+                )
+        else:
+            self._mesh.vertices = verts
+        self.canvas['u_resolution'] = [float(self.width), float(self.height)]
+        self.canvas['u_touch_pos'] = [float(self.center_x), float(self.center_y)]
+
+    def _update(self, dt):
+        """Ежекадровое обновление таймера и uniform-ов шейдера."""
+        self._timer += dt
+        if self._timer > self._duration:
+            self._timer = self._duration
+
+        self.canvas['u_resolution'] = [float(self.width), float(self.height)]
+        self.canvas['u_touch_pos'] = [float(self.center_x), float(self.center_y)]
+        self.canvas['u_effect_timer'] = float(self._timer)
+        self.canvas.ask_update()
+
+        return True
+
+    def on_size(self, *args):
+        """Пересоздаёт вершины квада при изменении размера виджета."""
+        if self.canvas is None:
+            return
+        self._build_mesh()
+        self.canvas['u_resolution'] = [float(self.width), float(self.height)]
+        self.canvas['u_touch_pos'] = [float(self.center_x), float(self.center_y)]
+
+# =====================================================================
+# ЭФФЕКТ ФОНА "ГИПЕРСКОРОСТЬ" (гиперпрыжок) для уровня
+# =====================================================================
+
+HYPERSPACE_VS = '''$HEADER$
+varying vec2 v_uv;
+void main(void) {
+    v_uv = vTexCoords0;
+    gl_Position = projection_mat * modelview_mat * vec4(vPosition, 0.0, 1.0);
+}
+'''
+
+HYPERSPACE_FS = '''$HEADER$
+uniform vec2 u_resolution;   // размер экрана в пикселях
+uniform float u_time;        // время трека, сек (0.0 и выше)
+uniform float u_progress;    // прогресс трека 0.0 (начало) .. 1.0 (финал)
+uniform float u_opacity;     // непрозрачность эффекта (0.0 .. 1.0)
+
+varying vec2 v_uv;
+
+void main(void) {
+    float resY = max(u_resolution.y, 1.0);
+    vec2 uv = (v_uv * u_resolution - 0.5 * u_resolution) / resY;
+    float r = length(uv) + 0.0001;
+    float a = atan(uv.y, uv.x);
+
+    // Первые 8.0 сек — чёрный экран, затем плавное проявление к 14-й сек.
+    float fadeIn = smoothstep(8.0, 14.0, u_time);
+
+    // Непрерывная кривая разгона.
+    float accel = pow(clamp(u_progress, 0.0, 1.0), 1.5);
+
+    vec3 col = vec3(0.0);
+    vec3 cyan = vec3(0.12, 0.72, 1.0);
+    vec3 purple = vec3(0.45, 0.25, 0.95);
+    vec3 white = vec3(1.0, 1.0, 1.0);
+    vec3 neonCyan = vec3(0.08, 0.72, 1.0);
+    vec3 tealWhite = vec3(0.45, 0.92, 1.0);
+
+    // Плавное окрашивание лучей в голубой неон к концу трека.
+    float lateCyan = smoothstep(0.42, 0.95, u_progress);
+
+    // 3 параллакс-слоя радиальных лучей, летящих от центра к краям.
+    for (int i = 0; i < 3; i++) {
+        float fi = float(i);
+        float sectors = 90.0 + fi * 45.0;
+        float sectorId = floor(a * sectors / 6.2831853);
+        float sectorUv = fract(a * sectors / 6.2831853) - 0.5;
+        float rnd = fract(sin(dot(vec2(sectorId, fi * 17.3), vec2(127.1, 311.7))) * 43758.5453);
+        float visible = step(mix(0.92, 0.45, u_progress), rnd);
+        float speed = mix(0.25, 3.2, accel) * (0.7 + 0.6 * fract(rnd * 13.7));
+        float depth = fract(0.35 / r + u_time * speed * 0.22 + rnd * 7.0);
+        float streakLen = mix(0.03, 0.42, accel);
+        float streak = smoothstep(streakLen, 0.0, abs(depth - 0.5)) * smoothstep(0.35, 0.0, abs(sectorUv));
+        float hue = 0.5 + 0.5 * sin(a + fi * 1.3);
+        vec3 layerCol = mix(cyan, purple, hue);
+        // В начале трека — нейтрально белый, к концу — насыщенный голубой неон.
+        layerCol = mix(layerCol, white, 0.45 * (1.0 - lateCyan));
+        layerCol = mix(layerCol, neonCyan, lateCyan);
+        // Бирюзово-белый блик в центре самых ярких лучей.
+        layerCol = mix(layerCol, tealWhite, streak * 0.5 * lateCyan);
+        col += layerCol * streak * visible;
+    }
+
+    // Приглушённая яркость; центр экрана остаётся чистым для чтения нот.
+    float brightness = fadeIn * 0.55 * smoothstep(0.05, 0.30, r) * smoothstep(1.3, 0.25, r);
+    // Premultiplied alpha для Kivy (GL_ONE, GL_ONE_MINUS_SRC_ALPHA).
+    gl_FragColor = vec4(col * brightness * u_opacity, brightness * u_opacity);
+}
+'''
+
+
+class HyperspaceBgEffect(Widget):
+    """Фоновая прогрессия гиперскорости: неоновые радиальные лучи от центра
+    к краям, появляются после 8-й сек трека, ускоряются к финалу (u_progress).
+    Центр экрана остаётся чистым для чтения нот."""
+
+    def __init__(self, **kwargs):
+        self._mesh = None
+        self.size_hint = (None, None)
+        super().__init__(**kwargs)
+        self.canvas = RenderContext(
+            vs=HYPERSPACE_VS,
+            fs=HYPERSPACE_FS,
+            use_parent_projection=True,
+            use_parent_modelview=True,
+        )
+        if not self.canvas.shader.success:
+            print("HyperspaceBgEffect shader compile failed")
+        self._build_mesh()
+        self.bind(pos=self.on_size)
+        Clock.schedule_interval(self._tick, 1.0 / 60.0)
+
+    def _build_mesh(self):
+        """Полноэкранный квад под размер виджета (вершины — обычный Python list)."""
+        if self.canvas is None:
+            return
+        w = float(self.width)
+        h = float(self.height)
+        verts = [
+            0.0, 0.0, 0.0, 0.0,
+            w, 0.0, 1.0, 0.0,
+            w, h, 1.0, 1.0,
+            0.0, h, 0.0, 1.0,
+        ]
+        if self._mesh is None:
+            with self.canvas:
+                self._mesh = Mesh(
+                    vertices=verts,
+                    indices=[0, 1, 2, 0, 2, 3],
+                    fmt=[(b'vPosition', 2, 'float'), (b'vTexCoords0', 2, 'float')],
+                    mode='triangles',
+                )
+        else:
+            self._mesh.vertices = verts
+        self.canvas['u_resolution'] = [float(self.width), float(self.height)]
+        self.canvas['u_time'] = 0.0
+        self.canvas['u_progress'] = 0.0
+        self.canvas['u_opacity'] = 1.0
+
+    def update_state(self, track_time, progress):
+        """Обновить uniform-ы шейдера: время трека и прогресс 0..1."""
+        self.canvas['u_time'] = float(track_time)
+        self.canvas['u_progress'] = float(progress)
+        self.canvas['u_opacity'] = float(self.opacity)
+        self.canvas['u_resolution'] = [float(self.width), float(self.height)]
+        self.canvas.ask_update()
+
+    def _tick(self, dt):
+        self.canvas.ask_update()
+
+    def on_size(self, *args):
+        """Пересоздать вершины квада при изменении размера виджета."""
+        if self.canvas is None:
+            return
+        self._build_mesh()
+        self.canvas['u_resolution'] = [float(self.width), float(self.height)]

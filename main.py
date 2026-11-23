@@ -51,9 +51,14 @@ from kivy.animation import Animation
 from kivy.clock import Clock
 from kivy.core.audio import SoundLoader
 from kivy.core.window import Window
+
+import wave
+import struct
+import tempfile
+import numpy as np
 from kivy.core.text import Label as CoreLabel
 from kivy.graphics import (Color, Line, Mesh, PopMatrix, PushMatrix, Quad, Rectangle,
-                           RenderContext, RoundedRectangle, Scale, Translate)
+                           RenderContext, RoundedRectangle, Rotate, Scale, Translate)
 from kivy.properties import ListProperty, NumericProperty
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
@@ -62,8 +67,9 @@ from kivy.uix.label import Label
 from kivy.uix.slider import Slider
 from kivy.uix.switch import Switch
 from kivy.uix.widget import Widget
-from effects import (ParticleFx, SHAPE_CUBE_WIRE,
-                     SHAPE_GENESIS_STAR, SHAPE_WATER, STAR_CUSTOM, WATER)
+from effects import (FinishBlackHoleEffect, HyperspaceBgEffect, ParticleFx,
+                     SHAPE_CUBE_WIRE, SHAPE_GENESIS_STAR, SHAPE_WATER,
+                     STAR_CUSTOM, WATER)
 from menu import MenuWidget, COL_NEON_CYAN, COL_NEON_SUBTLE, _click_play
 import tracks as tracklib
 
@@ -987,7 +993,9 @@ class PauseMenuItem(Widget):
         if self._cb is not None:
             Clock.schedule_once(lambda _dt: self._cb(), 0.10)
 
-        self._menu._lock()
+        if hasattr(self._menu, '_lock'):
+            self._menu._lock()
+
 
     def _clear_flash(self, dt):
         """Убрать неоновую вспышку и вернуть обычное состояние."""
@@ -1259,6 +1267,11 @@ class GameWidget(FloatLayout):
         self._end_lbls = []             # надписи финальной панели
         self._end_canvas = []           # её затемнение (инструкции canvas)
         self._end_score_lbl = None      # крупный итоговый счёт
+        self._finish_t = 0.0            # таймер 3-секундной финишной последовательности
+        self._finish_effect = None      # виджет FinishBlackHoleEffect во время финиша
+        self._end_root = None           # контейнер с таблицей счёта (для анимации)
+        self._finish_rot = None         # Rotate-инструкция панели счёта
+        self._finish_scl = None         # Scale-инструкция панели счёта
         self._active = []               # живые FlySphere
         self._last_mouse = None         # позиция мыши прошлого кадра (свайп)
         self._cur_now = None            # игровое время прошлого кадра
@@ -1296,11 +1309,25 @@ class GameWidget(FloatLayout):
         self.bind(size=self._layout_bar, pos=self._layout_bar)
         self._layout_bar()
 
+        # --- прогресс-трека: тонкая неоновая полоска по нижнему краю экрана ---
+        # адаптивная высота, привязка только к self.x / self.y / self.width
+        h_bar = max(2.0, _sc(3.5))
+        self._pb_ratio = 0.0
+        with self.canvas.after:
+            Color(1.0, 1.0, 1.0, 0.08)
+            self._pb_bg = Rectangle(pos=(self.x, self.y), size=(self.width, h_bar))
+            Color(*COL_NEON_CYAN)
+            self._pb_fg = Rectangle(pos=(self.x, self.y), size=(0.0, h_bar))
+
         # --- неоновая шестерёнка «Пауза» (правый верхний угол) ---------------
         self._gear = Widget(size_hint=(None, None), size=(_sc(32), _sc(32)))
         self._gear_drawings = []   # инструкции шестерёнки на canvas.after (для очистки)
         self.add_widget(self._gear)
         self.bind(size=self._layout_gear, pos=self._layout_gear)
+
+        # --- фоновая прогрессия гиперскорости (нижний слой иерархии) ---------
+        self._hyperspace = HyperspaceBgEffect(size=self.size, pos=self.pos)
+        self.add_widget(self._hyperspace, index=len(self.children))
         self._layout_gear()
 
         self.fx = ParticleFx(size_hint=(1, 1))
@@ -1777,6 +1804,32 @@ class GameWidget(FloatLayout):
             self._audio_offset += 0.01
             print('[SYNC] латентность звука: %+d мс'
                   % round(self._audio_offset * 1000))
+        elif key == 102 and self.state == 'playing' and not self.is_paused:
+            # клавиша F -- перемотка на 5 секунд до конца трека.
+            # Оставшиеся ~5 секунд доигрываются штатно, затем срабатывает
+            # обычный финиш из update() (чёрная дыра -> экран счёта).
+            duration = float(getattr(self, 'track_duration', 0.0) or 0.0)
+            target_t = max(0.0, float(getattr(self, 'track_duration', 0.0)) - 5.0)
+            if self._sound is not None and hasattr(self._sound, 'seek'):
+                try:
+                    self._sound.seek(target_t)
+                except Exception:           # noqa: BLE001 -- seek не поддерживается
+                    pass
+            # синхронизируем игровые часы с новой позицией аудио, иначе
+            # now побежит от старой точки и накопленные ноты выплюнутся
+            # пачкой вместо равномерного спавна за последние 5 секунд
+            self._paused_pos = target_t
+            self.start_timestamp = time.perf_counter()
+            self._cur_now = target_t
+            # поднимаем note_pointer за уже прошедшие события, чтобы они
+            # не спавнились пачкой после перемотки
+            target_tick = target_t / self.tick_duration
+            while (self.note_pointer < len(self.level_notes)
+                   and (self.level_notes[self.note_pointer]['tick']
+                        - self.ahead_ticks) <= target_tick):
+                self.note_pointer += 1
+            self._idx = self.note_pointer
+            return True
         elif self.state in ('playing', 'effects') and key in (122, 120):
             try:
                 wx, wy = Window.mouse_pos
@@ -2295,6 +2348,17 @@ class GameWidget(FloatLayout):
         self._score_lbl.pos = (SCORE_MARGIN,
                                self.height - PERFECT_BAR_MARGIN
                                - self._score_lbl.height)
+        # тонкая прогресс-полоска по нижнему краю: растягивается от self.x
+        # до self.x + self.width, высота адаптивная; заполнение — в update()
+        h_bar = max(2.0, _sc(3.5))
+        if hasattr(self, '_pb_bg'):
+            self._pb_bg.pos = (self.x, self.y)
+            self._pb_bg.size = (self.width, h_bar)
+            self._pb_fg.pos = (self.x, self.y)
+            self._pb_fg.size = (self.width * self._pb_ratio, h_bar)
+        if hasattr(self, '_hyperspace'):
+            self._hyperspace.pos = (self.x, self.y)
+            self._hyperspace.size = self.size
 
     def _layout_gear(self, *_a):
         """Шестерёнка паузы прижимается к правому верхнему углу."""
@@ -2437,7 +2501,16 @@ class GameWidget(FloatLayout):
             self.start_track()
             return True
         if self.state == 'ended':
-            self.reset()
+            pad = _sc(24.0)
+            for btn in getattr(self, '_end_buttons', []):
+                # Координаты хитбокса кнопки в оконном пространстве для корректного сравнения
+                # с touch.x / touch.y (которые в оконных координатах).
+                bx, by = btn.to_window(btn.x, btn.y)
+                bw, bh = btn.size
+                if (bx - pad <= touch.x <= bx + bw + pad and
+                        by - pad <= touch.y <= by + bh + pad):
+                    btn.press()
+                    return True
             return True
         if self.state == 'effects':
             # витрина: клики по полю ловит меню (чекбоксы) -- демо не трогаем
@@ -2480,11 +2553,64 @@ class GameWidget(FloatLayout):
 
     # --- главный цикл --------------------------------------------------------
     def update(self, dt):
+        # --- прогресс-трека: тонкая неоновая полоска по нижнему краю экрана ---
+        # пересчитывается каждый кадр; привязана строго к self.x/self.y/self.width
+        h_bar = max(2.0, _sc(3.5))
+        if (self.active
+                and self.state in ('ready', 'playing', 'paused')
+                and float(getattr(self, 'track_duration', 0.0) or 0.0) > 0.0):
+            dur = float(self.track_duration)
+            if self.state == 'ready':
+                ratio = 0.0
+            else:
+                now = float(getattr(self, 'game_time', 0.0))
+                ratio = max(0.0, min(1.0, now / dur))
+            self._pb_ratio = ratio
+            self._pb_bg.pos = (self.x, self.y)
+            self._pb_bg.size = (self.width, h_bar)
+            self._pb_fg.pos = (self.x, self.y)
+            self._pb_fg.size = (self.width * ratio, h_bar)
+        else:
+            self._pb_bg.pos = (self.x, self.y)
+            self._pb_bg.size = (0.0, 0.0)
+            self._pb_fg.pos = (self.x, self.y)
+            self._pb_fg.size = (0.0, 0.0)
+
+        # --- фон гиперскорости: виден в ready/playing/paused, скрыт иначе -----
+        if hasattr(self, '_hyperspace'):
+            if self.active and self.state in ('ready', 'playing', 'paused'):
+                self._hyperspace.opacity = 1.0
+                if self.state == 'ready':
+                    self._hyperspace.update_state(0.0, 0.0)
+                else:
+                    now = float(getattr(self, 'game_time', 0.0))
+                    dur = float(getattr(self, 'track_duration', 0.0) or 0.0)
+                    ratio = max(0.0, min(1.0, now / dur)) if dur > 0 else 0.0
+                    self._hyperspace.update_state(now, ratio)
+            elif self.state == 'finishing':
+                # Плавное затухание управляется через Animation в
+                # _start_finish_sequence. Пока opacity > 0, лучи продолжают лететь.
+                if self._hyperspace.opacity > 0.001:
+                    now = float(getattr(self, 'game_time', 0.0))
+                    self._hyperspace.update_state(now, 1.0)
+            else:
+                self._hyperspace.opacity = 0.0
+
         # ШЛАГБАУМ ПАУЗЫ: пока висит меню паузы -- НИКАКОЙ геймплейной логики.
         # fx.update не зовётся -> сферы, осколки и следы застывают в пространстве;
         # бар INCREDIBLE не убывает; спавн/подшаги реза не считаются. Мир замирает.
         if self.state == 'paused':
             return
+
+        # --- ФИНИШ: чёрная дыра + таблица счёта, таймер тикает каждый кадр ---
+        if self.state == 'finishing':
+            self._finish_t += dt
+            if self._finish_effect is not None:
+                self._finish_effect.canvas['u_effect_timer'] = float(self._finish_t)
+                self._finish_effect.canvas.ask_update()
+            if self._finish_t >= 0.85:
+                self._complete_finish_sequence()
+
         self.fx.update(dt)
 
         # --- INCREDIBLE: бар утекает, пока идёт усиленный режим --------------
@@ -2663,9 +2789,8 @@ class GameWidget(FloatLayout):
         if self.state == 'playing' and duration > 0:
             all_notes_spawned = self.note_pointer >= len(self.level_notes)
             screen_clear = not self._active
-            if now >= duration + 1.0 and all_notes_spawned and screen_clear:
-                self.state = 'ended'
-                self._finish()
+            if all_notes_spawned and screen_clear:
+                self._start_finish_sequence()   # финишная анимация, затем экран счёта
 
         if self.state == 'effects':
             self._effects_autoslice(now)     # превью: фигуры тают сами
@@ -2822,7 +2947,15 @@ class GameWidget(FloatLayout):
         return ''
 
     def _finish(self):
-        """Финиш: общий счёт на весь экран + фанфары."""
+        """Финиш: общий счёт на весь экран + фанфары (мгновенно, без анимации)."""
+        self._build_end_panel(finish_transform=False)
+
+    def _build_end_panel(self, finish_transform=False):
+        """Собрать панель итогового счёта в центре экрана.
+
+        finish_transform -- стартовое состояние для финишной анимации:
+        масштаб 0.0 и поворот -360° (раскручивается к 1.0 / 0° к 3.0 с).
+        """
         if getattr(self, '_end_lbls', None):
             return                      # панель уже собрана -- не дублируем
         self._stop_sound()              # глушим музыку — не орать на фоне статистики
@@ -2831,11 +2964,22 @@ class GameWidget(FloatLayout):
         self._bar_w.set_value(0.0, color=PERFECT_RGB)
         cx, cy = self.width * 0.5, self.height * 0.5
 
+        self._end_root = FloatLayout(size=self.size, pos=self.pos)
+        self.add_widget(self._end_root)
+
+        if finish_transform:
+            with self._end_root.canvas.before:
+                PushMatrix()
+                self._finish_rot = Rotate(angle=-360.0, origin=(cx, cy))
+                self._finish_scl = Scale(x=0.0, y=0.0, z=0.0, origin=(cx, cy))
+            with self._end_root.canvas.after:
+                PopMatrix()
+
         def _mk(text, dy, font, rgb):
             lbl = BevelLabel(text=text, rgb=rgb, font=font,
                              size_hint=(None, None))
             lbl.pos = (cx - lbl.width * 0.5, cy + dy)
-            self.add_widget(lbl)
+            self._end_root.add_widget(lbl)
             self._end_lbls.append(lbl)
             return lbl
 
@@ -2845,35 +2989,80 @@ class GameWidget(FloatLayout):
             % (self._best_combo, int(self._score // SCORE_PER_CUT),
                self._nmiss),
             _sc(-30.0), _sc(24), (0.78, 0.88, 1.00))
-        _mk('клик -- сыграть ещё раз      Esc -- в меню', _sc(-90.0), _sc(22),
-            (0.58, 0.70, 0.88))
-        self._fanfare(cx, cy)
+        self._end_buttons = []
+        btn_w, btn_h = _sc(300.0), _sc(50.0)
+
+        # Контейнер кнопок: строго по горизонтальному центру экрана (как 'ФИНИШ' и 'лучшая серия'),
+        # расположен под строкой 'лучшая серия ...' внутри чёрного круга.
+        btn_box = BoxLayout(
+            orientation='vertical',
+            size_hint=(None, None),
+            pos_hint={'center_x': 0.5},
+            size=(btn_w, btn_h * 2 + _sc(20.0)),
+        )
+        btn_box.pos = (
+            cx - btn_w * 0.5,
+            cy + _sc(-90.0) - btn_h - _sc(20.0),
+        )
+
+        btn_repeat = PauseMenuItem(self, 'Повторить', lambda *a: self.reset(),
+                                   size=(btn_w, btn_h), size_hint=(None, None))
+        btn_box.add_widget(btn_repeat)
+        self._end_buttons.append(btn_repeat)
+        btn_menu = PauseMenuItem(self, 'В главное меню',
+                                 lambda *a: self._pause_to_main_menu(),
+                                 size=(btn_w, btn_h), size_hint=(None, None))
+        btn_box.add_widget(btn_menu)
+        self._end_buttons.append(btn_menu)
+
+        self._end_root.add_widget(btn_box)
         print('[END] общий счёт: %d очков | лучшая серия x%d | фигур: %d | '
               'miss: %d' % (self._score, self._best_combo,
                             int(self._score // SCORE_PER_CUT), self._nmiss))
 
-    def _fanfare(self, cx, cy):
-        """Фанфары: залпы волн и искр, расходящихся от центра к краям."""
-        palette = [INCREDIBLE_RGB, PERFECT_RGB, (1.00, 0.45, 0.15),
-                   (0.30, 0.85, 1.00), (0.65, 0.30, 0.95)]
-        for i in range(FANFARE_SHOTS):
-            rgb = palette[i % len(palette)]
+    def _start_finish_sequence(self):
+        """Запустить 3-секундную финишную последовательность:
+        чёрная дыра -> разворачивающаяся таблица счёта -> фиксированный счёт."""
+        if self.state in ('finishing', 'ended'):
+            return
+        self.state = 'finishing'
+        self._finish_t = 0.0
+        self._stop_sound()
+        self._update_gear_visibility()   # спрятать шестерёнку паузы
+        # остановить спавн новых фигур и очистить игровое поле
+        self.note_pointer = len(self.level_notes)
+        for s in list(self._active):
+            self._remove(s)
+        self._active.clear()
+        # чёрная дырой на весь экран
+        self._finish_effect = FinishBlackHoleEffect(
+            size=Window.size, pos=(0, 0))
+        self.add_widget(self._finish_effect)
+        # таблица счёта сразу на т=0.0, анимация раскручивается 0.85 с
+        self._build_end_panel(finish_transform=True)
+        if hasattr(self, '_end_root') and self._end_root is not None:
+            self.remove_widget(self._end_root)
+            self.add_widget(self._end_root)
+        self._start_finish_panel_animation(duration=0.85)
+        # плавное затухание гиперпрыжка за 0.70 с, сквозь которое раскрывается ЧД
+        if hasattr(self, '_hyperspace'):
+            Animation(opacity=0.0, duration=0.70).start(self._hyperspace)
 
-            def _shot(_dt, _rgb=rgb, _i=i):
-                """Один залп фанфар: волна во весь экран + веер искр."""
-                self.fx.emit_perfect_ring(cx, cy, dur=2.4, color=_rgb)
-                ang = 2.0 * math.pi * (_i / float(FANFARE_SHOTS))
-                for k in range(6):
-                    a = ang + k * (2.0 * math.pi / 6.0)
-                    rr = self.width * 0.22
-                    self.fx._spawn(14, cx + math.cos(a) * rr,
-                                   cy + math.sin(a) * rr,
-                                   speed=(260.0, 700.0), ang0=a, spread=1.1,
-                                   life=(0.5, 1.1), size=(2.0, 4.0),
-                                   elong=(1.6, 2.6), color=_rgb, strength=1.3,
-                                   damp=(0.95, 0.99), gravity=260.0,
-                                   shape=0.0, follow_vel=1)
-            Clock.schedule_once(_shot, i * FANFARE_STEP)
+    def _start_finish_panel_animation(self, duration=0.85):
+        """За duration с раскрутить таблицу счёта от (-360°, 0.0)
+        до (0°, 1.0) синхронно с открытием чёрной дыры."""
+        Animation(angle=0.0, duration=duration).start(self._finish_rot)
+        Animation(x=1.0, y=1.0, z=1.0, duration=duration).start(self._finish_scl)
+
+    def _complete_finish_sequence(self):
+        """Завершить финиш: убрать чёрную дыру, зафиксировать панель счёта
+        в нормальном положении без трансформаций, state = 'ended'."""
+        if self._finish_rot is not None:
+            self._finish_rot.angle = 0.0
+        if self._finish_scl is not None:
+            self._finish_scl.x = self._finish_scl.y = self._finish_scl.z = 1.0
+        self._finish_t = 0.0
+        self.state = 'ended'
 
     def _clear_float(self):
         """Убрать все плавающие объёмные надписи, кроме постоянного счёта."""
@@ -2886,8 +3075,27 @@ class GameWidget(FloatLayout):
         """Убрать финальную панель (при возврате в игру или в меню)."""
         for lbl in getattr(self, '_end_lbls', None) or []:
             if lbl.parent is not None:
-                self.remove_widget(lbl)
+                lbl.parent.remove_widget(lbl)
         self._end_lbls = []
+        self._end_buttons = []
+        if self._end_root is not None and self._end_root.parent is not None:
+            try:
+                self.remove_widget(self._end_root)
+            except Exception:           # noqa: BLE001
+                pass
+        self._end_root = None
+        self._finish_rot = None
+        self._finish_scl = None
+        if self._finish_effect is not None:
+            try:
+                Clock.unschedule(self._finish_effect._update)
+            except Exception:           # noqa: BLE001
+                pass
+            try:
+                self.remove_widget(self._finish_effect)
+            except Exception:           # noqa: BLE001
+                pass
+        self._finish_effect = None
         for ins in getattr(self, '_end_canvas', None) or []:
             if ins in self.canvas.children:
                 self.canvas.remove(ins)
