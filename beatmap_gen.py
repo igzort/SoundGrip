@@ -22,7 +22,12 @@ import os
 os.environ.setdefault('KIVY_NO_ARGS', '1')
 
 import numpy as np
-import scipy.io.wavfile as wavfile
+try:
+    import scipy.io.wavfile as wavfile
+    import scipy.signal
+except ImportError:
+        wavfile = None
+        scipy = None
 
 from beat_detector import BeatDetector
 

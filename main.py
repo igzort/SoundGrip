@@ -30,6 +30,12 @@ Config.set('graphics', 'maxfps', '0')   # рендер на частоте мо�
 from kivy.core.window import Window
 from kivy.utils import platform
 
+# jnius доступен только на Android (python-for-android); на ПК импорт упадёт — тихо пропускаем.
+try:
+    from jnius import autoclass as _jnius_autoclass
+except Exception:                       # noqa: BLE001
+    _jnius_autoclass = None
+
 
 def _sc(v):
     base = max(1.0, Window.height / 720.0)
@@ -71,7 +77,10 @@ from effects import (FinishBlackHoleEffect, HyperspaceBgEffect, ParticleFx,
                      SHAPE_CUBE_WIRE, SHAPE_GENESIS_STAR, SHAPE_WATER,
                      STAR_CUSTOM, WATER)
 from menu import MenuWidget, COL_NEON_CYAN, COL_NEON_SUBTLE, _click_play
-import tracks as tracklib
+try:
+    import tracks as tracklib
+except ImportError:
+    tracklib = None
 
 # --- аудио-провайдеры -----------------------------------------------------------
 # SDL2 (встроен) НЕ поддерживает seek() для mp3 — это известное ограничение Kivy
@@ -1354,16 +1363,158 @@ class GameWidget(FloatLayout):
                         else _track_for_map(self.map_name or None))
 
     # --- аудио: единый бэкенд Kivy SoundLoader (ПК + Android) ---------------
+
+    class _AndroidMediaPlayerSound:
+        """Обёртка над android.media.MediaPlayer через jnius (только Android).
+
+        MediaPlayer корректно поддерживает pause()/start() без сброса позиции,
+        в отличие от SoundSDL2 (Kivy), который при stop()+play() сбрасывает MP3 в 0.0.
+        """
+
+        def __init__(self, path):
+            if _jnius_autoclass is None:
+                raise RuntimeError('jnius.autoclass недоступен')
+            MediaPlayer = _jnius_autoclass('android.media.MediaPlayer')
+            self._mp = MediaPlayer()
+            # Явно задаём медиапоток Android (STREAM_MUSIC = 3) до setDataSource/prepare
+            try:
+                self._mp.setAudioStreamType(3)
+            except Exception:  # noqa: BLE001
+                pass
+            self._duration = 0.0
+            self._vol = 1.0
+            self._loaded = False
+            last_err = None
+            afd = None
+            # 1) Пытаемся открыть как обычный файл (файл на диске / 외부 хранилище)
+            try:
+                self._mp.setDataSource(os.path.abspath(path))
+            except Exception as e:
+                last_err = e
+                # 2) На Android ресурсы внутри APK — через AssetFileDescriptor
+                try:
+                    AssetFileDescriptor = _jnius_autoclass('android.content.res.AssetFileDescriptor')
+                    PythonActivity = _jnius_autoclass('org.kivy.android.PythonActivity')
+                    activity = PythonActivity.mActivity
+                    afd = activity.getAssets().openFd(path)
+                    self._mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength())
+                except Exception as e2:
+                    raise RuntimeError('Cannot set data source: %s / %s' % (last_err, e2))
+            # Принудительная громкость и prepare
+            v = float(self._vol)
+            self._mp.setVolume(v, v)
+            self._mp.prepare()
+            # Закрываем afd только ПОСЛЕ prepare (если открывали через AssetFileDescriptor)
+            if afd is not None:
+                try:
+                    afd.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._duration = float(self._mp.getDuration()) / 1000.0
+            self._loaded = True
+
+        @property
+        def length(self):
+            return self._duration
+
+        @property
+        def volume(self):
+            return self._vol
+
+        @volume.setter
+        def volume(self, v):
+            self._vol = max(0.0, min(1.0, float(v)))
+            try:
+                self._mp.setVolume(self._vol, self._vol)
+            except Exception:  # noqa: BLE001
+                pass
+
+        def play(self):
+            try:
+                v = float(self._vol)
+                self._mp.setVolume(v, v)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                self._mp.start()
+            except Exception:  # noqa: BLE001
+                pass
+
+        def pause(self):
+            try:
+                self._mp.pause()
+            except Exception:  # noqa: BLE001
+                pass
+
+        def stop(self):
+            try:
+                if self._mp.isPlaying():
+                    self._mp.pause()
+                self._mp.seekTo(0)
+            except Exception:  # noqa: BLE001
+                pass
+
+        def unload(self):
+            try:
+                self._mp.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                self._mp.reset()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                self._mp.release()
+            except Exception:  # noqa: BLE001
+                pass
+
+        def seek(self, sec):
+            try:
+                self._mp.seekTo(int(float(sec) * 1000))
+            except Exception:  # noqa: BLE001
+                pass
+
+        def get_pos(self):
+            try:
+                return float(self._mp.getCurrentPosition()) / 1000.0
+            except Exception:  # noqa: BLE001
+                return 0.0
+
+        @property
+        def state(self):
+            try:
+                return 'play' if self._mp.isPlaying() else 'stop'
+            except Exception:  # noqa: BLE001
+                return 'stop'
+
     def _audio_load(self, path):
-        """Загрузить трек через Kivy SoundLoader.
+        """Загрузить трек через Kivy SoundLoader (ПК) или AndroidMediaPlayer (Android).
 
         Длительность берём из sound.length, чтобы не доверять битой карте JSON.
         Определяет, поддерживает ли текущий аудио-провайдер seek()
         (ffpyplayer — да, SDL2 для mp3 — нет).
+        На Android используется нативный MediaPlayer, который корректно
+        поддерживает pause()/start() без сброса позиции трека.
         """
         self._song_path = path
-        self._sound = SoundLoader.load(path) if path else None
+        self._sound = None
         self._seek_supported = False
+        self._is_android_mp = False
+
+        if platform == 'android':
+            try:
+                self._sound = self._AndroidMediaPlayerSound(path)
+                self._seek_supported = True
+                self._is_android_mp = True
+                self.real_duration = float(self._sound.length)
+                self.set_volume(self.volume)
+                print('[SoundGrip] звук: AndroidMediaPlayer -- (%s)' % os.path.basename(path))
+                return
+            except Exception as e:
+                print('[SoundGrip] AndroidMediaPlayer недоступен (%s), fallback на SoundLoader' % e)
+                self._sound = None
+
+        self._sound = SoundLoader.load(path) if path else None
         if self._sound is not None:
             # fffpyplayer регистрируется в SoundLoader, поэтому если он
             # установлен, SoundLoader.load() вернёт SoundFFPy для поддерживаемых
@@ -1387,23 +1538,38 @@ class GameWidget(FloatLayout):
             print('[SoundGrip] трек не загрузился -- играем по таймеру (без звука)')
 
     def _audio_pause(self):
-        """Пауза: сохраняем позицию и останавливаем звук (без выгрузки из памяти)."""
+        """Пауза: сохраняем позицию и приостанавливает звук (без выгрузки из памяти).
+
+        На Android (MediaPlayer) вызывается pause() — позиция сохраняется точно,
+        в отличие от stop() у SoundSDL2, который сбрасывает MP3 в 0.0.
+        """
         if self._sound is not None:
             try:
-                pos = self._sound.get_pos()
+                pos = self._sound.get_pos() if (self._sound and self._sound.get_pos() is not None and self._sound.get_pos() > 0.0) else getattr(self, 'game_time', 0.0)
             except Exception:                   # noqa: BLE001
-                pos = 0.0
-            self._paused_pos = pos if (pos and pos > 0.0) else float(self.pause_time)
-            try:
-                self._sound.stop()
-            except Exception:                   # noqa: BLE001
-                pass
-            print(f'[PAUSE] стоп на {self._paused_pos:.2f} сек')
+                pos = getattr(self, 'game_time', 0.0)
+            self._paused_audio_pos = float(pos)
+            self._paused_pos = self._paused_audio_pos  # game_time / audio_now отталкиваются от _paused_pos
+            if hasattr(self._sound, 'pause'):
+                # Нативный MediaPlayer (Android): pause() замораживает воспроизведение
+                # на текущей позиции, stop() не нужен.
+                self._sound.pause()
+            else:
+                try:
+                    self._sound.stop()
+                except Exception:                   # noqa: BLE001
+                    pass
+            print('[SoundGrip] пауза на %.2f сек (%s)' % (self._paused_audio_pos, type(self._sound).__name__))
         else:
-            self._paused_pos = float(self.pause_time)
+            self._paused_audio_pos = float(getattr(self, 'game_time', 0.0))
+            self._paused_pos = self._paused_audio_pos
 
     def _audio_unpause(self):
-        """Продолжить трек с той же секунды (без перезагрузки файла с диска)."""
+        """Продолжить трек с той же секунды (без перезагрузки файла с диска).
+
+        На Android (MediaPlayer) pause() сохранил позицию — достаточно play().
+        На ПК (Kivy Sound) после stop() позиция сброшена — нужен seek().
+        """
         if self._song_path is None:
             return False
         try:
@@ -1411,11 +1577,16 @@ class GameWidget(FloatLayout):
                 self._sound = SoundLoader.load(self._song_path)
             if self._sound is not None:
                 self.set_volume(self.volume)
-                self._sound.play()
-                # SDL2/Kivy игнорирует seek() в нулевой кадр сразу после play(),
-                # поэтому перемотку откладываем на 120 мс.
-                Clock.schedule_once(
-                    lambda _dt: self._do_seek_after_play(), 0.12)
+                if hasattr(self._sound, 'pause'):
+                    # Нативный MediaPlayer (Android): позиция сохранена pause(),
+                    # просто продолжаем воспроизведение с той же секунды.
+                    self._sound.play()
+                else:
+                    # Kivy Sound: после stop() позиция сбросилась — перематываем.
+                    self._sound.play()
+                    self._sound.seek(self._paused_audio_pos)
+                    Clock.schedule_once(
+                        lambda dt: self._sound.seek(self._paused_audio_pos) if self._sound else None, 0.06)
             self._resume_sync_t = 2.0
             return True
         except Exception:                       # noqa: BLE001
@@ -1635,6 +1806,9 @@ class GameWidget(FloatLayout):
             # не трогаем, стена продолжает от _paused_pos)
             self._perf_start = time.perf_counter()
             self.start_timestamp = self._perf_start
+            # Синхронизируем игровые часы с позицией аудио на паузе,
+            # чтобы ноты и прогресс-бар не рассинхронизировались со звуком.
+            self.game_time = self._paused_audio_pos
             self.state = 'playing'
             return
         if self.state in ('effects', 'ended'):
