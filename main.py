@@ -1283,6 +1283,7 @@ class GameWidget(FloatLayout):
         self._finish_scl = None         # Scale-инструкция панели счёта
         self._active = []               # живые FlySphere
         self._last_mouse = None         # позиция мыши прошлого кадра (свайп)
+        self._touches = {}              # мультитач: touch.uid -> {prev, curr} (Android)
         self._cur_now = None            # игровое время прошлого кадра
         self._force_figure = None       # 'star'/'cube'/'water' -- форс (превью)
         self._fx_clock = 0.0            # виртуальные часы превью эффектов
@@ -1844,6 +1845,7 @@ class GameWidget(FloatLayout):
             #    stop+unload -- позиция восстановится на резюме (reload+seek)
             self._audio_pause()
             self.state = 'paused'
+            self._touches.clear()       # мультитач: сбросить все пальцы на паузу
             self.is_paused = True
             self.show_pause_menu()
             self._update_gear_visibility()
@@ -2689,14 +2691,30 @@ class GameWidget(FloatLayout):
         if self.state == 'effects':
             # витрина: клики по полю ловит меню (чекбоксы) -- демо не трогаем
             return True
+        self._touches[touch.uid] = {'prev': (float(touch.x), float(touch.y)), 'curr': (float(touch.x), float(touch.y))}
         self._try_tap(float(touch.x), float(touch.y))
         return True
+
+    def on_touch_move(self, touch):
+        if not self.active:
+            return super().on_touch_move(touch)
+        if touch.uid in self._touches:
+            self._touches[touch.uid]['curr'] = (float(touch.x), float(touch.y))
+            return True
+        return super().on_touch_move(touch)
+
+    def on_touch_up(self, touch):
+        if touch.uid in self._touches:
+            del self._touches[touch.uid]
+            return True
+        return super().on_touch_up(touch)
 
     def reset(self):
         """Заново: счёт/комбо/указатель/ноты с нуля."""
         for n in list(self._active):
             self._remove(n)
         self._active = []
+        self._touches.clear()           # мультитач: сбросить все пальцы
         self._idx = 0
         self.note_pointer = 0
         self._score = 0
@@ -2727,6 +2745,15 @@ class GameWidget(FloatLayout):
 
     # --- главный цикл --------------------------------------------------------
     def update(self, dt):
+        # --- системный курсор мыши на ПК: скрываем во время активного геймплея ---
+        if platform != 'android':
+            if self.active and self.state == 'playing' and not self.is_paused:
+                if Window.show_cursor:
+                    Window.show_cursor = False
+            else:
+                if not Window.show_cursor:
+                    Window.show_cursor = True
+
         # --- прогресс-трека: тонкая неоновая полоска по нижнему краю экрана ---
         # пересчитывается каждый кадр; привязана строго к self.x/self.y/self.width
         h_bar = max(2.0, _sc(3.5))
@@ -2840,6 +2867,7 @@ class GameWidget(FloatLayout):
             return
         elif self.state != 'playing':
             self._last_mouse = None     # свайп через паузу не режет ноты
+            self._touches.clear()       # мультитач: сбросить все пальцы
             self._cur_now = None        # путь сферы через паузу не тянем
             self._update_hud()
             return
@@ -2874,19 +2902,86 @@ class GameWidget(FloatLayout):
                     except Exception:               # noqa: BLE001
                         pass
 
-        # позиция мыши этого кадра (свайп = путь лезвия между кадрами)
-        try:
-            mouse_b = (float(Window.mouse_pos[0]), float(Window.mouse_pos[1]))
-        except Exception:                       # noqa: BLE001 -- окно без мыши
-            mouse_b = None
-        mouse_a = self._last_mouse           # позиция мыши прошлого кадра
-        self._last_mouse = mouse_b
-        if (mouse_a is not None and mouse_b is not None
-                and mouse_a != mouse_b):
-            # след рисуем ОДИН раз за кадр -- по всему пути мыши
-            self.fx.add_trail(mouse_a[0], mouse_a[1],
-                              mouse_b[0], mouse_b[1], life=TRAIL_LIFE,
-                              tip=self._trail_tip())
+        # --- сегменты лезвия для этого кадра (пальцы на Android / мышь на ПК) ---
+        blade_segs = []  # список (prev, curr) для подшагов 200 Гц
+        hold_pts = []  # неподвижные точки плазменного резака (палец/курсор зажат на месте)
+        if platform == 'android':
+            # Мультитач: разделённый трекинг пальцев (без Window.mouse_pos / _last_mouse)
+            for uid, td in list(self._touches.items()):
+                prev = td['prev']
+                curr = td['curr']
+                if prev != curr:
+                    # след лезвия пальца — один раз за кадр
+                    self.fx.add_trail(prev[0], prev[1], curr[0], curr[1],
+                                      life=TRAIL_LIFE, tip=self._trail_tip())
+                    blade_segs.append((prev, curr))
+                    td['prev'] = curr  # защёлкнуть prev для следующего кадра
+                else:
+                    # палец зажат на месте — плазменная дуга + бенгальские искры
+                    # (без сдвига следа; режем в цикле подшагов 200 Гц через hold_pts)
+                    px, py = float(curr[0]), float(curr[1])
+                    hold_pts.append((px, py))
+                    # внешний электрический циановый ореол (SHAPE_DROP)
+                    self.fx._spawn(1, px, py, speed=(0.0, 0.0),
+                                   life=(0.05, 0.08),
+                                   size=(_sc(14.0), _sc(14.0)),
+                                   color=(0.15, 0.75, 1.0), strength=0.9,
+                                   shape=2.0, follow_vel=0)
+                    # яркая плазменная звезда-вспышка в центре (SHAPE_FLASH)
+                    self.fx._spawn(1, px, py, speed=(0.0, 0.0),
+                                   life=(0.04, 0.07),
+                                   size=(_sc(9.0), _sc(9.0)),
+                                   color=(0.85, 0.97, 1.0), strength=1.4,
+                                   shape=3.0, follow_vel=0)
+                    # короткие микро-искры бенгальского огня (SHAPE_SPARK, чисто визуально, weld=False)
+                    self.fx._spawn(3, px, py, speed=(_sc(140.0), _sc(340.0)),
+                                   spread=2.0 * math.pi,
+                                   life=(0.06, 0.13),
+                                   size=(_sc(1.8), _sc(3.0)),
+                                   elong=(3.0, 5.0),
+                                   color=(0.75, 0.93, 1.0), strength=1.5,
+                                   damp=(0.85, 0.92), shape=0.0, follow_vel=1,
+                                   weld=False)
+        else:
+            # ПК: вождение курсором через Window.mouse_pos / self._last_mouse
+            try:
+                mouse_b = (float(Window.mouse_pos[0]), float(Window.mouse_pos[1]))
+            except Exception:  # noqa: BLE001 -- окно без мыши
+                mouse_b = None
+            mouse_a = self._last_mouse  # позиция мыши прошлого кадра
+            self._last_mouse = mouse_b
+            if (mouse_a is not None and mouse_b is not None
+                    and mouse_a != mouse_b):
+                # след мыши — один раз за кадр
+                self.fx.add_trail(mouse_a[0], mouse_a[1],
+                                  mouse_b[0], mouse_b[1], life=TRAIL_LIFE,
+                                  tip=self._trail_tip())
+                blade_segs.append((mouse_a, mouse_b))
+            # Плазменный факел на ПК — горит всегда под кончиком курсора
+            if mouse_b is not None:
+                px, py = float(mouse_b[0]), float(mouse_b[1])
+                hold_pts.append((px, py))
+                # внешний электрический циановый ореол (SHAPE_DROP)
+                self.fx._spawn(1, px, py, speed=(0.0, 0.0),
+                               life=(0.05, 0.08),
+                               size=(_sc(14.0), _sc(14.0)),
+                               color=(0.15, 0.75, 1.0), strength=0.9,
+                               shape=2.0, follow_vel=0)
+                # яркая плазменная звезда-вспышка в центре (SHAPE_FLASH)
+                self.fx._spawn(1, px, py, speed=(0.0, 0.0),
+                               life=(0.04, 0.07),
+                               size=(_sc(9.0), _sc(9.0)),
+                               color=(0.85, 0.97, 1.0), strength=1.4,
+                               shape=3.0, follow_vel=0)
+                # короткие микро-искры бенгальского огня (SHAPE_SPARK, чисто визуально, weld=False)
+                self.fx._spawn(3, px, py, speed=(_sc(140.0), _sc(340.0)),
+                               spread=2.0 * math.pi,
+                               life=(0.06, 0.13),
+                               size=(_sc(1.8), _sc(3.0)),
+                               elong=(3.0, 5.0),
+                               color=(0.75, 0.93, 1.0), strength=1.5,
+                               damp=(0.85, 0.92), shape=0.0, follow_vel=1,
+                               weld=False)
 
         # --- ПОДШАГИ 200 Гц: рез проверяется не раз за кадр, а каждые ~5 мс ---
         # Kivy зовёт update() раз за кадр (60 Гц), поэтому дробим интервал
@@ -2915,16 +3010,23 @@ class GameWidget(FloatLayout):
                 self._spawn_one(note)
             for s in self._active:
                 s.update_pos(t1)             # точная позиция на суб-тике
-            if mouse_b is None:
-                continue
-            if mouse_a is None or not span:
-                pa = pb = mouse_b
-            else:
-                pa = (mouse_a[0] + (mouse_b[0] - mouse_a[0]) * k0,
-                      mouse_a[1] + (mouse_b[1] - mouse_a[1]) * k0)
-                pb = (mouse_a[0] + (mouse_b[0] - mouse_a[0]) * k1,
-                      mouse_a[1] + (mouse_b[1] - mouse_a[1]) * k1)
-            self._blade_sweep(pb[0], pb[1], t1, t0, prev=pa)
+            # Лезвие каждого активного сегмента (палец / мышь)
+            for (pa, pb) in blade_segs:
+                pa_s = (pa[0] + (pb[0] - pa[0]) * k0,
+                        pa[1] + (pb[1] - pa[1]) * k0)
+                pb_s = (pa[0] + (pb[0] - pa[0]) * k1,
+                        pa[1] + (pb[1] - pa[1]) * k1)
+                self._blade_sweep(pb_s[0], pb_s[1], t1, t0, prev=pa_s)
+
+            # Мгновенный рез в точках, где палец (Android) / курсор (ПК)
+            # зажат на месте: проверяем каждую активную сферу на каждом
+            # суб-тике 200 Гц, без ожидания следующего кадра.
+            for (hx, hy) in hold_pts:
+                for s in list(self._active):
+                    if (s.sliceable(t1)
+                            and math.hypot(s.x - hx, s.y - hy)
+                            <= s.radius_at(t1) + SWIPE_TOL):
+                        self._slice(s, t1)
 
         # <сварка> INCREDIBLE: искры на конце следа режут всё, чего коснутся
         self._spark_cuts(now)
@@ -2987,6 +3089,7 @@ class GameWidget(FloatLayout):
         self._fx_clock = 0.0
         self._cur_now = None
         self._last_mouse = None
+        self._touches.clear()           # мультитач: сбросить все пальцы
         self._idx = 0
         self._map_notes = []                 # в витрине нот нет -- демо рулит
         self.map_data = {'duration': 3.0}
