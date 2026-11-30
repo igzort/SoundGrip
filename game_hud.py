@@ -1,0 +1,256 @@
+# -*- coding: utf-8 -*-
+"""HUD-миксин: полоска прогресса, шестерёнка паузы, экран финиша."""
+
+import math
+import random
+
+from kivy.animation import Animation
+from kivy.clock import Clock
+from kivy.core.window import Window
+from kivy.graphics import Color, Line, PopMatrix, PushMatrix, Quad, Rotate, Scale
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.floatlayout import FloatLayout
+from kivy.utils import platform
+
+from constants import *
+from constants import _sc
+from game_ui import BevelLabel, PauseMenuItem
+from menu import COL_NEON_SUBTLE
+from effects import FinishBlackHoleEffect
+
+
+class GameHudMixin:
+    """Миксин с методами HUD и экрана финиша GameWidget."""
+
+    def _layout_bar(self, *_a):
+        """Полоска-стадион по центру верхнего края; счёт — в левом углу."""
+        bw = self.width * PERFECT_BAR_W
+        self._bar_w.size = (bw, PERFECT_BAR_H)
+        self._bar_w.pos = ((self.width - bw) * 0.5,
+                           self.height - PERFECT_BAR_H - PERFECT_BAR_MARGIN)
+        self._score_lbl.size_hint = (None, None)
+        self._score_lbl.pos = (SCORE_MARGIN,
+                               self.height - PERFECT_BAR_MARGIN
+                               - self._score_lbl.height)
+        h_bar = max(2.0, _sc(3.5))
+        if hasattr(self, '_pb_bg'):
+            self._pb_bg.pos = (self.x, self.y)
+            self._pb_bg.size = (self.width, h_bar)
+            self._pb_fg.pos = (self.x, self.y)
+            self._pb_fg.size = (self.width * self._pb_ratio, h_bar)
+        if hasattr(self, '_hyperspace'):
+            self._hyperspace.pos = (self.x, self.y)
+            self._hyperspace.size = self.size
+
+    def _layout_gear(self, *_a):
+        """Шестерёнка паузы справа сверху."""
+        pad = _sc(20)
+        self._gear.pos = (self.width - self._gear.width - pad,
+                          self.height - self._gear.height - pad)
+        self._draw_gear()
+
+    def _draw_gear(self):
+        """Нарисовать шестерёнку (8 зубцов) на canvas.after."""
+        for ins in self._gear_drawings:
+            self.canvas.after.remove(ins)
+        self._gear_drawings.clear()
+
+        cx = self.width - _sc(36)
+        cy = self.height - _sc(36)
+        R_out = _sc(16.0)
+        R_in = _sc(11.8)
+        r_hole = _sc(6.6)
+        step = math.pi / 4
+        base_r = R_in - _sc(0.6)
+        base_w = 0.44 * step
+        tip_w = 0.34 * step
+
+        instructions = []
+        with self.canvas.after:
+            c = Color(*COL_NEON_SUBTLE)
+            instructions.append(c)
+            ring = Line(circle=(cx, cy, (R_in + r_hole) * 0.5),
+                        width=(R_in - r_hole) * 0.5, cap='none')
+            instructions.append(ring)
+            for k in range(8):
+                a = k * step
+                hb = base_w * 0.5
+                ht = tip_w * 0.5
+                bx1 = cx + base_r * math.cos(a - hb)
+                by1 = cy + base_r * math.sin(a - hb)
+                bx2 = cx + base_r * math.cos(a + hb)
+                by2 = cy + base_r * math.sin(a + hb)
+                tx1 = cx + R_out * math.cos(a - ht)
+                ty1 = cy + R_out * math.sin(a - ht)
+                tx2 = cx + R_out * math.cos(a + ht)
+                ty2 = cy + R_out * math.sin(a + ht)
+                q = Quad(points=[bx1, by1, bx2, by2, tx2, ty2, tx1, ty1])
+                instructions.append(q)
+        self._gear_drawings = instructions
+
+    def _update_gear_visibility(self):
+        """Показать/скрыть шестерёнку в зависимости от состояния игры."""
+        if self.state == 'playing':
+            self._draw_gear()
+        else:
+            for ins in self._gear_drawings:
+                self.canvas.after.remove(ins)
+            self._gear_drawings.clear()
+
+    def _gear_hit(self, touch):
+        """Попытка нажатия на шестерёнку паузы."""
+        if self.state != 'playing':
+            return False
+        g = self._gear
+        pad = _sc(48)
+        if abs(touch.x - g.center_x) <= pad and abs(touch.y - g.center_y) <= pad:
+            self.toggle_pause()
+            return True
+        return False
+
+    def _finish(self):
+        """Финиш: общий счёт на весь экран + фанфары."""
+        self._build_end_panel(finish_transform=False)
+
+    def _build_end_panel(self, finish_transform=False):
+        """Создать финальную панель со статистикой в конце уровня."""
+        if getattr(self, '_end_lbls', None):
+            return
+        self._stop_sound()
+        self._clear_float()
+        self._bar = 0.0
+        self._bar_w.set_value(0.0, color=PERFECT_RGB)
+        cx, cy = self.width * 0.5, self.height * 0.5
+
+        self._end_root = FloatLayout(size=self.size, pos=self.pos)
+        self.add_widget(self._end_root)
+
+        if finish_transform:
+            with self._end_root.canvas.before:
+                PushMatrix()
+                self._finish_rot = Rotate(angle=-360.0, origin=(cx, cy))
+                self._finish_scl = Scale(x=0.0, y=0.0, z=0.0, origin=(cx, cy))
+            with self._end_root.canvas.after:
+                PopMatrix()
+
+        def _mk(text, dy, font, rgb):
+            lbl = BevelLabel(text=text, rgb=rgb, font=font,
+                             size_hint=(None, None))
+            lbl.pos = (cx - lbl.width * 0.5, cy + dy)
+            self._end_root.add_widget(lbl)
+            self._end_lbls.append(lbl)
+            return lbl
+
+        _mk('ФИНАЛ', _sc(110.0), _sc(44), SCORE_RGB)
+        _mk('%d ОЧКОВ' % self._score, _sc(40.0), _sc(64), PERFECT_RGB)
+        _mk('Лучшая серия x%d   Срезано: %d   miss: %d'
+            % (self._best_combo, int(self._score // SCORE_PER_CUT),
+               self._nmiss),
+            _sc(-30.0), _sc(24), (0.78, 0.88, 1.00))
+        self._end_buttons = []
+        btn_w, btn_h = _sc(300.0), _sc(50.0)
+
+        btn_box = BoxLayout(
+            orientation='vertical',
+            size_hint=(None, None),
+            pos_hint={'center_x': 0.5},
+            size=(btn_w, btn_h * 2 + _sc(20.0)),
+        )
+        btn_box.pos = (
+            cx - btn_w * 0.5,
+            cy + _sc(-90.0) - btn_h - _sc(20.0),
+        )
+
+        btn_repeat = PauseMenuItem(self, 'Повторить', lambda *a: self.reset(),
+                                   size=(btn_w, btn_h), size_hint=(None, None))
+        btn_box.add_widget(btn_repeat)
+        self._end_buttons.append(btn_repeat)
+        btn_menu = PauseMenuItem(self, 'В главное меню',
+                                 lambda *a: self._pause_to_main_menu(),
+                                 size=(btn_w, btn_h), size_hint=(None, None))
+        btn_box.add_widget(btn_menu)
+        self._end_buttons.append(btn_menu)
+
+        self._end_root.add_widget(btn_box)
+        print('[END] Очки в конце: %d срезов с cut | Лучшая серия x%d | Срезано: %d | '
+              'miss: %d' % (self._score, self._best_combo,
+                            int(self._score // SCORE_PER_CUT), self._nmiss))
+
+    def _start_finish_sequence(self):
+        """Запустить последовательность финиша (чёрная дыра + панель со счётом)."""
+        if self.state in ('finishing', 'ended'):
+            return
+        self.state = 'finishing'
+        self._finish_t = 0.0
+        self._stop_sound()
+        self._update_gear_visibility()
+        self.note_pointer = len(self.level_notes)
+        for s in list(self._active):
+            self._remove(s)
+        self._active.clear()
+        self._finish_effect = FinishBlackHoleEffect(
+            size=Window.size, pos=(0, 0))
+        self.add_widget(self._finish_effect)
+        self._build_end_panel(finish_transform=True)
+        if hasattr(self, '_end_root') and self._end_root is not None:
+            self.remove_widget(self._end_root)
+            self.add_widget(self._end_root)
+        self._start_finish_panel_animation(duration=0.85)
+        if hasattr(self, '_hyperspace'):
+            Animation(opacity=0.0, duration=0.70).start(self._hyperspace)
+
+    def _start_finish_panel_animation(self, duration=0.85):
+        """Анимация панели финиша: вращение -360° -> 0°, масштаб 0 -> 1."""
+        Animation(angle=0.0, duration=duration).start(self._finish_rot)
+        Animation(x=1.0, y=1.0, z=1.0, duration=duration).start(self._finish_scl)
+
+    def _complete_finish_sequence(self):
+        """Завершить последовательность финиша: сбросить угол/масштаб, state = 'ended'."""
+        if self._finish_rot is not None:
+            self._finish_rot.angle = 0.0
+        if self._finish_scl is not None:
+            self._finish_scl.x = self._finish_scl.y = self._finish_scl.z = 1.0
+        self._finish_t = 0.0
+        self.state = 'ended'
+
+    def _clear_float(self):
+        """Удалить все плавающие текстовые метки (кроме основного счёта)."""
+        for lbl in list(self.children):
+            if isinstance(lbl, BevelLabel) and lbl is not self._score_lbl:
+                self.remove_widget(lbl)
+        self._mult_lbl = None
+
+    def _clear_end(self):
+        """Очистить экран финиша (метки, кнопки, эффекты, холст)."""
+        for lbl in getattr(self, '_end_lbls', None) or []:
+            if lbl.parent is not None:
+                lbl.parent.remove_widget(lbl)
+        self._end_lbls = []
+        self._end_buttons = []
+        if self._end_root is not None and self._end_root.parent is not None:
+            try:
+                self.remove_widget(self._end_root)
+            except Exception:
+                pass
+        self._end_root = None
+        self._finish_rot = None
+        self._finish_scl = None
+        if self._finish_effect is not None:
+            try:
+                Clock.unschedule(self._finish_effect._update)
+            except Exception:
+                pass
+            try:
+                self.remove_widget(self._finish_effect)
+            except Exception:
+                pass
+        self._finish_effect = None
+        for ins in getattr(self, '_end_canvas', None) or []:
+            if ins in self.canvas.children:
+                self.canvas.remove(ins)
+        self._end_canvas = []
+        self._end_score_lbl = None
+
+    def _update_hud(self):
+        """Обновить элементы HUD (видимость шестерёнки и т.п.)."""
+        self._update_gear_visibility()
