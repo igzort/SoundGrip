@@ -24,7 +24,12 @@ class GameHudMixin:
 
     def _layout_bar(self, *_a):
         """Полоска-стадион по центру верхнего края; счёт — в левом углу."""
+        if self._is_android_mode():
+            self._bar_w.opacity = 0.0
+        else:
+            self._bar_w.opacity = 1.0
         bw = self.width * PERFECT_BAR_W
+
         self._bar_w.size = (bw, PERFECT_BAR_H)
         self._bar_w.pos = ((self.width - bw) * 0.5,
                            self.height - PERFECT_BAR_H - PERFECT_BAR_MARGIN)

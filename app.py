@@ -33,6 +33,7 @@ class RhythmSlasherApp(App):
         if Window is not None:
             Window.clearcolor = (0, 0, 0, 1)
         self.volume = 0.8
+        self.spawn_mode = 'auto'   # 'auto' | 'pc' | 'android'
         self._menu_music_playing = False
         self._menu_sound = None
         self._menu_music_lock_until = 0.0
@@ -158,6 +159,7 @@ class RhythmSlasherApp(App):
         except Exception:
             pass
         self.game.load_track(track)
+        self.game.spawn_mode = getattr(self, 'spawn_mode', 'auto')
         self.game.start_track()
 
     def start_effects(self, kind='both'):
@@ -224,6 +226,12 @@ class RhythmSlasherApp(App):
         demo = self.game._demos.get('star')
         if demo is not None:
             demo._scale_mult = mult
+
+    def _on_spawn_mode_change(self, mode):
+        """Сохранить выбранный режим спавна и передать его в GameWidget."""
+        self.spawn_mode = mode
+        if getattr(self, 'game', None) is not None:
+            self.game.spawn_mode = mode
 
     def _on_scale_mode(self, entering):
         """РџРѕРєР°Р·С‹РІР°РµС‚/СЃРєСЂС‹РІР°РµС‚ РґРµРјРѕ-СЃС„РµСЂСѓ-Р·РІРµР·РґСѓ РІ РїСЂР°РІРѕР№ С‡Р°СЃС‚Рё СЌРєСЂР°РЅР°

@@ -45,6 +45,8 @@ from constants import _sc
 
 from entities import _sstep, pick_figure, roll_cube_grid, figure_rgb, _sphere_rgb, _seg_circle_dist, FlySphere
 
+from patterns import FlowDirector
+
 
 from effects_showcase import EffectsShowcaseMixin
 
@@ -128,6 +130,12 @@ def _offset_from_argv():
 def load_map(name):
     """JSON РєР°СЂС‚С‹ Р¦Р•Р›РРљРћРњ: РєР°Р¶РґР°СЏ РЅРѕС‚Р° С‚СЂРµРєР° = РєСЂСѓР¶РѕРє. РќРµС‚ С„Р°Р№Р»Р° -- РґРµРјРѕ."""
     path = os.path.join(MAPS_DIR, name + '.json')
+    if not os.path.exists(path):
+        for alt in (name.replace('-', '_'), name.replace('_', '-')):
+            cand = os.path.join(MAPS_DIR, alt + '.json')
+            if os.path.exists(cand):
+                path = cand
+                break
     if os.path.exists(path):
         with open(path, encoding='utf-8') as f:
             data = json.load(f)
@@ -186,6 +194,8 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         # --- С‚СЂРµРє: РєР°СЂС‚Р° РЅРѕС‚ + Р·РІСѓРє (Р°СѓРґРёРѕ-С‡Р°СЃС‹ = get_pos) ---
         self.track = None
         self.map_data = {}
+        self.level_timeline = self.map_data.get('timeline')
+        self._flow_dir = FlowDirector(timeline=self.level_timeline)
         self.map_name = map_name or ''
         self.track_title = ''
         self._map_notes = []
@@ -231,6 +241,9 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         self._finish_rot = None         # Rotate-РёРЅСЃС‚СЂСѓРєС†РёСЏ РїР°РЅРµР»Рё СЃС‡С‘С‚Р°
         self._finish_scl = None         # Scale-РёРЅСЃС‚СЂСѓРєС†РёСЏ РїР°РЅРµР»Рё СЃС‡С‘С‚Р°
         self._active = []               # Р¶РёРІС‹Рµ FlySphere
+        self._flow_dir = FlowDirector(timeline=self.level_timeline)  # геометрический/ритм-спавнер нот
+        self.spawn_mode = getattr(self, 'spawn_mode', 'auto')
+        self._last_note_t = None
         self._last_mouse = None         # РїРѕР·РёС†РёСЏ РјС‹С€Рё РїСЂРѕС€Р»РѕРіРѕ РєР°РґСЂР° (СЃРІР°Р№Рї)
         self._touches = {}              # РјСѓР»СЊС‚РёС‚Р°С‡: touch.uid -> {prev, curr} (Android)
         self._cur_now = None            # РёРіСЂРѕРІРѕРµ РІСЂРµРјСЏ РїСЂРѕС€Р»РѕРіРѕ РєР°РґСЂР°
@@ -311,6 +324,11 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         # --- РІС‹Р±СЂР°С‚СЊ С‚СЂРµРє: РёР· РјРµРЅСЋ (track) Р»РёР±Рѕ РїРѕ РёРјРµРЅРё РєР°СЂС‚С‹ (CLI/С‚РµСЃС‚С‹) ---
         self.load_track(track if track is not None
                         else _track_for_map(self.map_name or None))
+
+    def _is_android_mode(self):
+        return (getattr(self, 'spawn_mode', 'auto') == 'android') or (
+            getattr(self, 'spawn_mode', 'auto') == 'auto' and platform == 'android'
+        )
 
     def _on_key(self, _win, key, *_a):
         """РљР»Р°РІРёС€Рё РёРіСЂС‹. РљРѕРіРґР° РѕС‚РєСЂС‹С‚Рѕ РјРµРЅСЋ, РёРіСЂР° РјРѕР»С‡РёС‚ (active=False).
@@ -523,7 +541,7 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
                 or [c for c in pool if c != rgb])
         return random.choice(free)
 
-    def _spawn_one(self, n):
+    def _spawn_one_legacy(self, n):
         """РЎРѕР·РґР°С‚СЊ РѕРґРЅСѓ СЃС„РµСЂСѓ РїРѕ РЅРѕС‚Рµ РєР°СЂС‚С‹ (СЃ РІС‹С‚РµСЃРЅРµРЅРёРµРј РїСЂРё РїРµСЂРµРїРѕР»РЅРµРЅРёРё)."""
         while len(self._active) >= MAX_NOTES:
             # РІС‹С‚РµСЃРЅСЏРµРј Р¶РёРІСѓСЋ СЃС„РµСЂСѓ, РЅРѕ РЅРµ РіР°СЃРЅСѓС‰СѓСЋ -- РµС‘ СЂР°СЃС‚РІРѕСЂРµРЅРёРµ РєРѕСЂРѕС‡Рµ
@@ -591,6 +609,78 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
                       rgb=rgb, scale_mult=getattr(self, 'user_scale_mult', 1.0))
         self._active.append(s)
         self.add_widget(s)
+
+    def _spawn_one(self, n):
+        """Спавн сфер: FlowDirector на Android, legacy — на ПК."""
+        use_android_flow = (self.spawn_mode == 'android') or (
+            self.spawn_mode == 'auto' and platform == 'android'
+        )
+        if not use_android_flow or self.state == 'effects':
+            return self._spawn_one_legacy(n)
+
+        w = self.fx._view_w()
+        h = self.fx._view_h()
+        t = n['t']
+
+        # Фильтр частоты нот: плавный старт без спама шаров
+        if getattr(self, 'level_timeline', None):
+            min_gap = 0.22
+        elif t < 10.0:
+            min_gap = 0.85
+        elif t < 22.0:
+            min_gap = 0.42
+        else:
+            min_gap = 0.20
+        if self._last_note_t is not None and (t - self._last_note_t) < min_gap:
+            return
+        self._last_note_t = t
+
+        if not getattr(self, '_timeline_checked', False):
+            self._timeline_checked = True
+            tl = getattr(self, 'level_timeline', None) or (self.map_data.get('timeline') if isinstance(getattr(self, 'map_data', None), dict) else None)
+            if tl is None:
+                for cand_name in (getattr(self, 'map_name', ''), getattr(getattr(self, 'track', None), 'map_name', '')):
+                    if not cand_name:
+                        continue
+                    for cand in (
+                        os.path.join(MAPS_DIR, cand_name + '.json'),
+                        os.path.join(MAPS_DIR, cand_name.replace('-', '_') + '.json'),
+                        os.path.join(MAPS_DIR, cand_name.replace('_', '-') + '.json'),
+                    ):
+                        if os.path.exists(cand):
+                            try:
+                                with open(cand, encoding='utf-8') as f:
+                                    tl = json.load(f).get('timeline')
+                            except Exception:
+                                tl = None
+                            if tl is not None:
+                                break
+                    if tl is not None:
+                        break
+            if tl is not None:
+                self.level_timeline = tl
+                self._flow_dir = FlowDirector(timeline=tl)
+                print('[Timeline] Loaded %d rules' % len(tl))
+
+        # Живые потоки (FlowDirector): вертикальные колонки
+        specs = self._flow_dir.spawn_specs(t, w, h, kind=n.get('kind', 'onset'))
+        for sp in specs:
+            while len(self._active) >= MAX_NOTES:
+                victim = next((c for c in self._active if c.died_at is None),
+                              self._active[0])
+                self._remove(victim)
+            figure = pick_figure(self._idx, self._force_figure, self.active_shapes)
+            rgb = self._distinct_color(self._next_series_color(figure), figure)
+            s = FlySphere(
+                ax=sp['tx'], ay=sp['ty'], vx=0.0, rise=sp['rise'],
+                hit_time=t,
+                kind=n.get('kind', 'onset'), screen_w=w, screen_h=h,
+                figure=figure, rgb=rgb, path_fn=sp['path_fn'],
+                depth_scale=sp['depth_scale'], max_life=sp['max_life'],
+                scale_mult=getattr(self, 'user_scale_mult', 1.0),
+            )
+            self._active.append(s)
+            self.add_widget(s)
 
     # --- СЂР°Р·СЂРµР·С‹: РўРђРџ РїРѕ СЃС„РµСЂРµ РёР»Рё РЎР’РђР™Рџ РјС‹С€РєРѕР№ С‡РµСЂРµР· РЅРµС‘ ---------------------
     def _try_tap(self, cx, cy):
@@ -836,6 +926,8 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         widget.opacity РІ impact() -- С†РІРµС‚ СЌС‚РѕРјСѓ РЅРµ РјРµС€Р°РµС‚.
         РљРѕР»СЊС†Рѕ-РІРѕР»РЅР° РѕСЃС‚Р°С‘С‚СЃСЏ С„РёСЂРјРµРЅРЅС‹Рј Р·РµР»С‘РЅС‹Рј PERFECT_RGB.
         """
+        if self._is_android_mode():
+            return
         col = tuple(color)[:3] if color else tuple(self._last_cut_rgb)[:3]
         self.last_perfect_color = (col[0], col[1], col[2], 1.0)   # RGBA
         self.fx.emit_perfect_ring(cx, cy, color=PERFECT_RGB)
@@ -873,7 +965,8 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         РЎС‡С‘С‚С‡РёРє РїСЂРѕРґРѕР»Р¶Р°РµС‚ СЃС‡РёС‚Р°С‚СЊСЃСЏ (РѕРЅ РЅСѓР¶РµРЅ РґР»СЏ PERFECT/INCREDIBLE), РЅРѕ РЅР°
         СЌРєСЂР°РЅРµ РЅРµ СЂРёСЃСѓРµС‚СЃСЏ РЅРёС‡РµРіРѕ.
         """
-        return
+        if self._is_android_mode():
+            return
 
     def _break_streak(self, rgb=None):
         """РЎРµСЂРёСЏ РѕР±РѕСЂРІР°Р»Р°СЃСЊ: РїСЂРѕСЃС‚Рѕ РѕР±РЅСѓР»СЏРµРј СЃС‡С‘С‚С‡РёРє СЃРµСЂРёРё."""
@@ -900,6 +993,8 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         Р Р°Р±РѕС‚Р°РµС‚ СЂРѕРІРЅРѕ РїРѕРєР° РµСЃС‚СЊ РёСЃРєСЂС‹, С‚Рѕ РµСЃС‚СЊ РІ INCREDIBLE; СЂРµР· РёРґС‘С‚ С‚РµРј Р¶Рµ
         РїСѓС‚С‘Рј, С‡С‚Рѕ СЃРІР°Р№Рї (_slice): РІР·СЂС‹РІ, РїРѕР»РѕРІРёРЅРєРё, PERFECT-СЃРµСЂРёСЏ.
         """
+        if self._is_android_mode():
+            return
         pts = self.fx.weld_points()
         if not pts:
             return
@@ -970,6 +1065,9 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         for n in list(self._active):
             self._remove(n)
         self._active = []
+        self._flow_dir = FlowDirector(timeline=self.level_timeline)  # сброс серий паттернов спавна
+        self._last_note_t = None
+        self._timeline_checked = False
         self._touches.clear()           # РјСѓР»СЊС‚РёС‚Р°С‡: СЃР±СЂРѕСЃРёС‚СЊ РІСЃРµ РїР°Р»СЊС†С‹
         self._idx = 0
         self.note_pointer = 0

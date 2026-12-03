@@ -146,6 +146,7 @@ COLOR_POOLS = {
     ),
 }
 
+USE_PATTERN_SPAWN = True
 STAR_RGB = {
     1.0: (1.00, 0.85, 0.15),
     2.0: (0.20, 0.35, 0.90),

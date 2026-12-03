@@ -333,6 +333,7 @@ class MenuWidget(FloatLayout):
         self.volume = 0.8
         self.audio_offset_ms = 0      # задержка аудио, мс (-500 .. +500)
         self.user_scale_pct = 0       # дополнительный масштаб объектов, % (-50 .. +100)
+        self.spawn_mode = 'auto'      # 'auto' | 'pc' | 'android'
         self.status = ''
         self._rows = []
         self._items = []
@@ -471,6 +472,7 @@ class MenuWidget(FloatLayout):
                 ('Звук и вибрация', self._open_sound, None),
                 ('Задержка звука', self._open_offset, None),
                 ('Масштаб', self._open_scale, None),
+                ('Режим: %s' % self._spawn_mode_label(), self._cycle_spawn_mode, None),
                 ('Назад', self.back, None),
             ]
             self.status = 'Настройки'
@@ -624,6 +626,24 @@ class MenuWidget(FloatLayout):
             pass
         self.status = 'Масштаб: %d%%' % self.user_scale_pct
         self._sel = -1
+        self.rebuild()
+
+    def _spawn_mode_label(self):
+        """Человекочитаемая метка режима спавна для отображения в меню."""
+        if self.spawn_mode == 'pc':
+            return 'ПК'
+        if self.spawn_mode == 'android':
+            return 'Android'
+        return 'Авто'
+
+    def _cycle_spawn_mode(self):
+        """Переключить режим спавна по кругу и синхронизировать с приложением."""
+        order = ('auto', 'pc', 'android')
+        idx = order.index(self.spawn_mode) if self.spawn_mode in order else 0
+        self.spawn_mode = order[(idx + 1) % len(order)]
+        app = App.get_running_app()
+        if app is not None and hasattr(app, '_on_spawn_mode_change'):
+            app._on_spawn_mode_change(self.spawn_mode)
         self.rebuild()
 
     def _open_options(self):

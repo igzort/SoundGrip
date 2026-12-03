@@ -116,10 +116,17 @@ class FlySphere(Widget):
                  star_type=None, screen_w=0.0, screen_h=0.0,
                  mode='side', launch_y=TOSS_LAUNCH_Y, figure='star',
                  g_up=TOSS_G, g_down=TOSS_G_DOWN, rgb=None, pin=None,
-                 scale_mult=1.0, **kw):
+                 pin_sliceable=False,
+                 scale_mult=1.0,
+                 path_fn=None, depth_scale=False, max_life=None,
+                 **kw):
         super().__init__(**kw)
         self._scale_mult = float(scale_mult)
+        self._path_fn = path_fn
+        self._depth_scale = bool(depth_scale)
+        self._max_life = float(max_life) if max_life is not None else None
         self._pin = tuple(pin) if pin is not None else None
+        self._pin_sliceable = bool(pin_sliceable)
         self.ax, self.ay = float(ax), float(ay)
         self.vx = float(vx)
         self.rise = float(rise)
@@ -166,6 +173,8 @@ class FlySphere(Widget):
 
     def pos_at(self, now):
         """Координаты (x, y) в момент now."""
+        if self._path_fn is not None:
+            return self._path_fn(now)
         if self._pin is not None:
             return (self._pin[0], self._pin[1])
         t = now - self.hit_time
@@ -181,6 +190,14 @@ class FlySphere(Widget):
         """Текущий радиус сферы (рост от 30% до 100% за rise)."""
         grow = min(1.0, max(0.0,
                             (now - self._born) / max(self.rise, 0.05)))
+        if self._path_fn is not None and not self._depth_scale:
+            # Потоковые сферы со сторон экрана — сразу 100% размера;
+            # плавный рост от 0.06 остаётся только для depth_scale (центр).
+            return SPHERE_R * self._scale_mult
+        if self._depth_scale:
+            grow = min(1.0, max(0.0,
+                                (now - self._born) / max(self.hit_time - self._born, 0.05)))
+            return SPHERE_R * (0.06 + 0.94 * grow) * self._scale_mult
         return SPHERE_R * (0.30 + 0.70 * grow) * self._scale_mult
 
     def on_screen(self, now):
@@ -192,10 +209,20 @@ class FlySphere(Widget):
 
     def sliceable(self, now):
         """Можно ли резать сферу в момент now."""
-        if self._pin is not None:
+        if self._pin is not None and not self._pin_sliceable:
             return False
         if self.dead or now < self._born:
             return False
+        if self._path_fn is not None:
+            if not self.dead and now >= self._born and self.on_screen(now):
+                if self._depth_scale:
+                    grow = min(1.0, max(0.0,
+                                        (now - self._born) / max(self.hit_time - self._born, 0.05)))
+                    return grow >= 0.50
+                return True
+            return False
+        if self._pin is not None and self._pin_sliceable:
+            return now <= self.hit_time + 0.35
         return self.on_screen(now)
 
     def cube_yaw(self, now):
@@ -230,8 +257,16 @@ class FlySphere(Widget):
 
     def should_remove(self, now):
         """Нужно ли удалить сферу (ушла за экран и умерла)."""
+        if self._path_fn is not None:
+            if self._max_life is not None and (now - self._born) > self._max_life:
+                return True
+            if now > self.hit_time + 0.35 and not self.on_screen(now):
+                return True
         if now <= self.hit_time:
             return False
+        if self._pin is not None and self._pin_sliceable and self.died_at is None:
+            if now > self.hit_time + 0.35:
+                return True
         if self._pin is not None:
             return False
         return not self.on_screen(now)
