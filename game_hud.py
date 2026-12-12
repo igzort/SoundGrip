@@ -7,15 +7,15 @@ import random
 from kivy.animation import Animation
 from kivy.clock import Clock
 from kivy.core.window import Window
-from kivy.graphics import Color, Line, PopMatrix, PushMatrix, Quad, Rotate, Scale
+from kivy.graphics import Color, Line, PopMatrix, PushMatrix, Quad, Rectangle, Rotate, Scale
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.floatlayout import FloatLayout
 from kivy.utils import platform
 
 from constants import *
 from constants import _sc
-from game_ui import BevelLabel, PauseMenuItem
-from menu import COL_NEON_SUBTLE
+from game_ui import BevelLabel, PauseMenu, PauseMenuItem
+from menu import COL_NEON_SUBTLE, COL_NEON_CYAN
 from effects import FinishBlackHoleEffect
 
 
@@ -24,7 +24,7 @@ class GameHudMixin:
 
     def _layout_bar(self, *_a):
         """Полоска-стадион по центру верхнего края; счёт — в левом углу."""
-        if self._is_android_mode():
+        if self._is_android_mode() or self.state == 'effects' or not getattr(self, 'active', False):
             self._bar_w.opacity = 0.0
         else:
             self._bar_w.opacity = 1.0
@@ -39,13 +39,42 @@ class GameHudMixin:
                                - self._score_lbl.height)
         h_bar = max(2.0, _sc(3.5))
         if hasattr(self, '_pb_bg'):
-            self._pb_bg.pos = (self.x, self.y)
+            self._pb_bg.pos = (self.x, self.height - h_bar)
             self._pb_bg.size = (self.width, h_bar)
-            self._pb_fg.pos = (self.x, self.y)
+            self._pb_fg.pos = (self.x, self.height - h_bar)
             self._pb_fg.size = (self.width * self._pb_ratio, h_bar)
         if hasattr(self, '_hyperspace'):
             self._hyperspace.pos = (self.x, self.y)
             self._hyperspace.size = self.size
+        # --- Щит внизу экрана: 5 равных зелёных делений через весь низ ---
+        gap = _sc(3.0)
+        seg_w = (self.width - gap * 4) / 5.0
+        if not hasattr(self, '_hp_segs'):
+            self._hp_segs = []
+            with self.canvas.after:
+                for i in range(5):
+                    seg_x = self.x + i * (seg_w + gap)
+                    Color(0.15, 0.15, 0.15, 0.45)
+                    bg = Rectangle(pos=(seg_x, 0.0), size=(seg_w, h_bar))
+                    col = Color(0.1, 0.95, 0.35, 1.0)
+                    fg = Rectangle(pos=(seg_x, 0.0), size=(seg_w, h_bar))
+                    self._hp_segs.append([bg, col, fg])
+        else:
+            for i, (bg, col, fg) in enumerate(self._hp_segs):
+                seg_x = self.x + i * (seg_w + gap)
+                bg.pos = (seg_x, 0.0)
+                bg.size = (seg_w, h_bar)
+                fg.pos = (seg_x, 0.0)
+                fg.size = (seg_w, h_bar)
+        # скрыть комбо-бар и деления щита в витрине эффектов / когда трек не запущен
+        if self.state == 'effects' or not getattr(self, 'active', False):
+            self._bar_w.opacity = 0.0
+            for bg, col, fg in self._hp_segs:
+                bg.size = (0.0, 0.0)
+                fg.size = (0.0, 0.0)
+        self._hp_seg_w = seg_w
+        self._hp_h_bar = h_bar
+        self._update_hp_bar()
 
     def _layout_gear(self, *_a):
         """Шестерёнка паузы справа сверху."""
@@ -181,6 +210,41 @@ class GameHudMixin:
               'miss: %d' % (self._score, self._best_combo,
                             int(self._score // SCORE_PER_CUT), self._nmiss))
 
+    def _trigger_game_over(self):
+        """Поражение: стоп музыки, очистка сфер, экран поражения (2 пункта)."""
+        self._close_all_menus()
+        self._stop_sound()
+        for s in list(self._active):
+            self._remove(s)
+        self._active.clear()
+        self.state = 'gameover'
+        self._update_gear_visibility()
+        # Убрать обычное меню паузы, если оно вдруг открыто
+        pm = getattr(self, '_pause_menu', None)
+        if pm is not None and pm.parent is not None:
+            try:
+                self.remove_widget(pm)
+            except Exception:
+                pass
+        self._pause_menu = None
+        # Меню поражения: только «Повторить» и «Главное меню»
+        self._game_over_menu = PauseMenu(
+            on_resume=self.reset,
+            on_main_menu=self._pause_to_main_menu,
+            game_over=True,
+        )
+        self.add_widget(self._game_over_menu)
+
+    def _close_all_menus(self):
+        """Закрыть и удалить все окна паузы/поражения, сбросить таймеры смерти."""
+        Clock.unschedule(self._death_delayed)
+        Clock.unschedule(self._auto_restart_attempt)
+        for ch in list(self.children):
+            if isinstance(ch, PauseMenu):
+                self.remove_widget(ch)
+        self._game_over_menu = None
+        self._pause_menu = None
+
     def _start_finish_sequence(self):
         """Запустить последовательность финиша (чёрная дыра + панель со счётом)."""
         if self.state in ('finishing', 'ended'):
@@ -259,3 +323,28 @@ class GameHudMixin:
     def _update_hud(self):
         """Обновить элементы HUD (видимость шестерёнки и т.п.)."""
         self._update_gear_visibility()
+        self._update_hp_bar()
+
+    def _update_hp_bar(self):
+        """Обновить заполнение 5 делений щита по self.hp / self.max_hp."""
+        if not hasattr(self, '_hp_segs'):
+            return
+        # скрыть деления щита в витрине эффектов / когда трек не запущен
+        if self.state == 'effects' or not getattr(self, 'active', False):
+            for bg, col, fg in self._hp_segs:
+                bg.size = (0.0, 0.0)
+                fg.size = (0.0, 0.0)
+            return
+        ratio = max(0.0, min(1.0,
+                             float(getattr(self, 'hp', 100.0))
+                             / float(getattr(self, 'max_hp', 100.0))))
+        total = ratio * 5.0
+        red_zone = ratio <= 0.2
+        for i, (bg, col, fg) in enumerate(self._hp_segs):
+            fill = max(0.0, min(1.0, total - i))
+            fg.size = (self._hp_seg_w * fill, self._hp_h_bar)
+            if fill > 0.0:
+                if red_zone and i == 0:
+                    col.rgba = (1.0, 0.2, 0.2, 1.0)
+                else:
+                    col.rgba = (0.1, 0.95, 0.35, 1.0)

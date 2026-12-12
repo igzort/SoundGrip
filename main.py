@@ -1,4 +1,6 @@
-﻿# -*- coding: utf-8 -*-
+import os
+from kivy.core.audio import SoundLoader
+# -*- coding: utf-8 -*-
 """SoundGrip -- Fruit Ninja-РІР°Р№Р±: СЃС„РµСЂС‹-РЅРѕС‚С‹ РІ С‚Р°РєС‚ РјСѓР·С‹РєРё.
 
 РљР°Р¶РґРѕР№ РЅРѕС‚Рµ РєР°СЂС‚С‹ (kick/snare/onset) СЃРѕРѕС‚РІРµС‚СЃС‚РІСѓРµС‚ РЎР¤Р•Р Рђ-Р·РІРµР·РґР°: Р°РїРµРєСЃ РµС‘
@@ -43,7 +45,9 @@ from android_audio import _AndroidMediaPlayerSound
 from constants import *
 from constants import _sc
 
-from entities import _sstep, pick_figure, roll_cube_grid, figure_rgb, _sphere_rgb, _seg_circle_dist, FlySphere
+from entities import (_sstep, pick_figure, roll_cube_grid, figure_rgb,
+                      _sphere_rgb, _seg_circle_dist, FlySphere,
+                      NEUTRON_RGB, NEUTRON_DIRS)
 
 from patterns import FlowDirector
 
@@ -81,7 +85,7 @@ from kivy.uix.slider import Slider
 from kivy.uix.switch import Switch
 from kivy.uix.widget import Widget
 from effects import (FinishBlackHoleEffect, HyperspaceBgEffect, ParticleFx,
-                     SHAPE_CUBE_WIRE, SHAPE_GENESIS_STAR, SHAPE_WATER,
+                     SHAPE_CUBE_WIRE, SHAPE_GENESIS_STAR, SHAPE_FLASH, SHAPE_WATER,
                      STAR_CUSTOM, WATER)
 from menu import MenuWidget, COL_NEON_CYAN, COL_NEON_SUBTLE, _click_play
 try:
@@ -232,6 +236,11 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         self._last_cut_rgb = PERFECT_RGB  # С†РІРµС‚ РїРѕСЃР»РµРґРЅРµР№ СЃР±РёС‚РѕР№ С„РёРіСѓСЂС‹
         self.last_perfect_color = PERFECT_RGB  # RGBA-С†РІРµС‚ РЅР°РґРїРёСЃРё PERFECT!
         self._nmiss = 0                 # РїСЂРѕРїСѓС‰РµРЅРЅС‹С… С„РёРіСѓСЂ Р·Р° С‚СЂРµРє
+        self.hp = 100.0                 # Текущее ХП (энергощит), 0..max_hp
+        self.max_hp = 100.0             # Максимальное ХП
+        self.auto_retry = False         # Автоповтор при смерти (не сбрасывается в reset())
+        self._attempt = 0               # Счётчик попыток авто-рестарта
+        self._hp_regen_pts = 0          # Очки за срезы, накопленные для регена щита (+20.0 HP за 50 очков)
         self._end_lbls = []             # РЅР°РґРїРёСЃРё С„РёРЅР°Р»СЊРЅРѕР№ РїР°РЅРµР»Рё
         self._end_canvas = []           # РµС‘ Р·Р°С‚РµРјРЅРµРЅРёРµ (РёРЅСЃС‚СЂСѓРєС†РёРё canvas)
         self._end_score_lbl = None      # РєСЂСѓРїРЅС‹Р№ РёС‚РѕРіРѕРІС‹Р№ СЃС‡С‘С‚
@@ -244,6 +253,7 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         self._flow_dir = FlowDirector(timeline=self.level_timeline)  # геометрический/ритм-спавнер нот
         self.spawn_mode = getattr(self, 'spawn_mode', 'auto')
         self._last_note_t = None
+        self._neutron_last_spawn = -999.0   # время последнего спавна НЗ, кд 3.5 с
         self._last_mouse = None         # РїРѕР·РёС†РёСЏ РјС‹С€Рё РїСЂРѕС€Р»РѕРіРѕ РєР°РґСЂР° (СЃРІР°Р№Рї)
         self._touches = {}              # РјСѓР»СЊС‚РёС‚Р°С‡: touch.uid -> {prev, curr} (Android)
         self._cur_now = None            # РёРіСЂРѕРІРѕРµ РІСЂРµРјСЏ РїСЂРѕС€Р»РѕРіРѕ РєР°РґСЂР°
@@ -342,6 +352,8 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
             self.start_track()
             return True
         if key == 27:
+            if self.state == 'gameover':
+                return True             # Esc не возвращает в игру при поражении
             if self.state in ('playing', 'paused'):
                 self.toggle_pause()     # Esc: РїР°СѓР·Р° <-> РїСЂРѕРґРѕР»Р¶РµРЅРёРµ (+ РјРµРЅСЋ)
             elif self.on_menu is not None:
@@ -410,15 +422,25 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         d = _sstep(p / max(1e-6, DENSITY_FULL_AT))
         return DENSITY_START + (1.0 - DENSITY_START) * d
 
-    def _pick_mode(self, p, rnd=None):
-        """РќР°РїСЂР°РІР»РµРЅРёРµ РїРѕРґР°С‡Рё РїРѕ РїСЂРѕРіСЂРµСЃСЃСѓ p: bottom -> +side -> +top."""
-        wb, ws, wt = self._phase_weights(p)
-        r = (random.random() if rnd is None else rnd()) * (wb + ws + wt)
-        if r < wb:
-            return 'bottom'
-        if r < wb + ws:
+    def _pick_mode(self, t, dur):
+        """РќР°РїСЂР°РІР»РµРЅРёРµ РїРѕРґР°С‡Рё: side/top/bottom по времени t и длительности dur."""
+        p = float(t) / dur if dur > 0.0 else 0.0
+        if p < 0.15:
+            p_side = 0.0
+        else:
+            dt_side = max(0.0, float(t) - 0.15 * float(dur))
+            p_side = min(0.33, 0.10 + int(dt_side // 2.0) * 0.01)
+        if p < 0.35:
+            p_top = 0.0
+        else:
+            dt_top = max(0.0, float(t) - 0.35 * float(dur))
+            p_top = min(0.33, 0.10 + int(dt_top // 2.0) * 0.01)
+        r = random.random()
+        if r < p_side:
             return 'side'
-        return 'top'
+        if r < p_side + p_top:
+            return 'top'
+        return 'bottom'
 
     # --- СЃРїР°РІРЅ РЅРѕС‚ РёР· JSON ----------------------------------------------------
     def _spawn_due(self, now):
@@ -551,7 +573,16 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         w = self.fx._view_w()
         h = self.fx._view_h()
         # РЅР°РїСЂР°РІР»РµРЅРёРµ РїРѕРґР°С‡Рё РїРѕ РїСЂРѕРіСЂРµСЃСЃСѓ С‚СЂРµРєР° (РґРёРЅР°РјРёС‡РµСЃРєРёР№ СЂР°Р·РіРѕРЅ)
-        mode = self._pick_mode(self._progress(n['t']))
+        now = float(n['t'])
+        # --- Нейтронная звезда: 5% шанс на ноту, не раньше 8.0 с, не чаще раза в 3.5 с ---
+        is_neutron = bool(now >= 8.0
+                          and random.random() < 0.08
+                          and now - self._neutron_last_spawn >= 3.5)
+        nx = ny = 0.0
+        neutron_speed = 0.0
+        if is_neutron:
+            self._neutron_last_spawn = now
+        mode = self._pick_mode(n['t'], float(self.map_data.get('duration') or 0.0))
         # Р°РїРµРєСЃ С‡СѓС‚СЊ РІС‹С€Рµ С†РµРЅС‚СЂР°, Р РћР’РќРћ РІ Р±РёС‚ -- С‚Р°РєС‚ СЃРѕС…СЂР°РЅСЏРµС‚СЃСЏ РІСЃРµРіРґР°
         ay = h * TOSS_PEAK + random.uniform(-TOSS_PEAK_JITTER,
                                             TOSS_PEAK_JITTER)
@@ -571,28 +602,53 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
             vx = side * (w * TOSS_TRAVEL * SIDE_SPEED_K) / (2.0 * rise)
         elif mode == 'top':
             # РїР°РґРµРЅРёРµ РЎР’Р•Р РҐРЈ: СЃС‚Р°СЂС‚ РЅР°Рґ СЌРєСЂР°РЅРѕРј, РЅРёР· РґСѓРіРё -- СЂРѕРІРЅРѕ РІ Р±РёС‚.
-            # Р›Р•Р™Рў-Р“Р•Р™Рњ: РіСЂР°РІРёС‚Р°С†РёСЏ xTOP_G_K (Г·4) => СЃРєРѕСЂРѕСЃС‚СЊ Сѓ Р±РёС‚Р° РІРґРІРѕРµ
-            # РјРµРЅСЊС€Рµ, Р° РїСѓС‚СЊ РЅР°Рґ СЌРєСЂР°РЅРѕРј РїСЂРѕС…РѕРґРёС‚СЃСЏ РІРґРІРѕРµ РґРѕР»СЊС€Рµ: РѕР±СЉРµРєС‚ РЅРµ
-            # <СЃРІР°Р»РёРІР°РµС‚СЃСЏ> РЅР° РёРіСЂРѕРєР°, Р° СЃС‚РµРїРµРЅРЅРѕ РїР°РґР°РµС‚ СЃРІРµСЂС…Сѓ РІРЅРёР·.
             ax = random.uniform(w * 0.2, w * 0.8)
             launch_y = h + TOP_LAUNCH_MARGIN
-            g_up = TOSS_G * TOP_G_K
-            g_down = TOSS_G_DOWN * TOP_G_K
-            rise = math.sqrt(max(0.05, 2.0 * (launch_y - ay) / g_up))
+            v0 = _sc(288.0)
+            dist_y = max(1.0, launch_y - ay)
+            g_up = (v0 * v0) / (2.0 * dist_y)
+            g_down = g_up * 0.25
+            rise = v0 / g_up
             vx = random.uniform(-40.0, 40.0)     # РїРѕС‡С‚Рё РІРµСЂС‚РёРєР°Р»СЊРЅС‹Р№ СЃРїСѓСЃРє
         else:  # 'bottom' -- РІРµСЂС‚РёРєР°Р»СЊРЅС‹Р№ РїРѕРґР±СЂРѕСЃ РЎРќРР—РЈ, Р°РїРµРєСЃ РІ Р±РёС‚
             ax = random.uniform(TOSS_X_MIN, w - TOSS_X_MIN)
             launch_y = TOSS_LAUNCH_Y
             rise = math.sqrt(max(0.05, 2.0 * (ay - launch_y) / TOSS_G))
             vx = random.uniform(-40.0, 40.0)
+        if is_neutron:
+            # Нейтронная звезда: прямой равномерный полёт без дуги, скорость
+            # в 2 раза ниже обычной боковой звезды (~w * 0.225 пикселей/с).
+            speed = w * 0.225
+            nx, ny = random.choice(NEUTRON_DIRS)
+            neutron_speed = speed
+            # Рождаемся за противоположным краем экрана (с джиттером) и
+            # проносимся через него насквозь.
+            if nx > 0.0:
+                ax = random.uniform(-0.15 * w, 0.0)
+            elif nx < 0.0:
+                ax = random.uniform(w, 1.15 * w)
+            else:
+                ax = random.uniform(0.0, w)
+            if ny > 0.0:
+                ay = random.uniform(-0.15 * h, 0.0)
+            elif ny < 0.0:
+                ay = random.uniform(h, 1.15 * h)
+            else:
+                ay = random.uniform(0.0, h)
+            vx = 0.0
+            rise = 0.8
+            launch_y = TOSS_LAUNCH_Y
+            g_up = TOSS_G
+            g_down = TOSS_G_DOWN
+            mode = 'side'
         # РєР°Р¶РґР°СЏ С‡РµС‚РІС‘СЂС‚Р°СЏ Р·РІРµР·РґР° -- РґРѕРї. РїР°Р»РёС‚СЂР° Genesis: Р±РµР»Р°СЏ/РіРѕР»СѓР±Р°СЏ/С„РёРѕР».
-        star_type = None
-        if self._idx % 4 == 3:
-            star_type = (2.0, 3.0, 4.0)[(self._idx // 4) % 3]
+        star_type = 1.0
         # С„РёРіСѓСЂР°: РєСѓР± РєР°Р¶РґР°СЏ CUBE_EVERY-СЏ, РІРѕРґР° РєР°Р¶РґР°СЏ WATER_EVERY-СЏ
         # (СЃРј. pick_figure); РІ РїСЂРµРІСЊСЋ РјРѕР¶РЅРѕ С„РѕСЂСЃРёСЂРѕРІР°С‚СЊ
         figure = pick_figure(self._idx, self._force_figure,
                              self.active_shapes)
+        if is_neutron:
+            figure = 'star'
         # С†РІРµС‚ Р”РРЎРљР Р•РўРќРћ РїРѕ РІСЂРµРјРµРЅРё: СЃС‚Р°РґРёРё РїР°Р»РёС‚СЂС‹ РёРґСѓС‚ РїРѕ СЂР°СЃРїРёСЃР°РЅРёСЋ
         # COLOR_SCHEDULE (10/7/7/5/5 c), РїРµСЂРµРєР»СЋС‡РµРЅРёРµ Р Р«Р’РљРћРњ, Р±РµР· Р±Р»РµРЅРґРёРЅРіР°,
         # РїРѕСЃР»Рµ 34 c -- СЃР»СѓС‡Р°Р№РЅС‹Р№ С†РІРµС‚ РёР· РїСѓР»Р° С„РёРіСѓСЂС‹. Р’ РїСЂРµРІСЊСЋ <Р­С„С„РµРєС‚С‹>
@@ -601,12 +657,29 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         t_col = self._fx_clock if self.state == 'effects' else n['t']
         # С†РІРµС‚ СЃРµСЂРёРё; РїСЂРё РќР•РЎРљРћР›Р¬РљРРҐ Р°РєС‚РёРІРЅС‹С… СЌС„С„РµРєС‚Р°С… _distinct_color
         # СЂР°Р·РІРѕРґРёС‚ С†РІРµС‚Р° СЂР°Р·РЅС‹С… С‚РёРїРѕРІ, С‡С‚РѕР±С‹ РЅРµ СЃРѕРІРїР°РґР°Р»Рё РЅР° СЌРєСЂР°РЅРµ СЃСЂР°Р·Сѓ
-        rgb = self._distinct_color(self._next_series_color(figure), figure)
+        if figure == 'star' and not is_neutron:
+            rgb = figure_rgb('star', 0.0)
+        else:
+            rgb = self._distinct_color(self._next_series_color(figure), figure)
+        if is_neutron:
+            rgb = NEUTRON_RGB
+        is_red_dwarf = False
+        if not is_neutron and figure == 'star' and n['t'] >= 5.0:
+            chance = min(0.30, 0.10 + int((n['t'] - 5.0) // 2.0) * 0.01)
+            if random.random() < chance:
+                is_red_dwarf = True
+                rgb = (1.0, 0.16, 0.16)
+        _scale_mult = getattr(self, 'user_scale_mult', 1.0)
+        if is_red_dwarf:
+            _scale_mult *= 0.70
         s = FlySphere(ax, ay, vx, rise, n['t'], n.get('kind', 'onset'),
                       star_type=star_type, screen_w=w, screen_h=h,
                       mode=mode, launch_y=launch_y, figure=figure,
                       g_up=g_up, g_down=g_down,
-                      rgb=rgb, scale_mult=getattr(self, 'user_scale_mult', 1.0))
+                      rgb=rgb, scale_mult=_scale_mult,
+                      is_neutron=is_neutron, neutron_dir=(nx, ny),
+                      neutron_speed=neutron_speed,
+                      is_red_dwarf=is_red_dwarf)
         self._active.append(s)
         self.add_widget(s)
 
@@ -808,6 +881,10 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         vel_x / vel_y вЂ” СЃРєРѕСЂРѕСЃС‚СЊ РјС‹С€Рё/Р»РµР·РІРёСЏ РІ РјРѕРјРµРЅС‚ СѓРґР°СЂР° (px/СЃ);
         РїРµСЂРµРґР°С‘С‚СЃСЏ РІ fx.emit_cube РєР°Рє РёРЅРµСЂС†РёСЏ РѕСЃРєРѕР»РєРѕРІ РєСѓР±РёРєР°.
         """
+        if getattr(sphere, 'is_neutron', False):
+            # Нейтронная звезда: коллапс при касании лезвием.
+            self._neutron_collapse(sphere, now, empowered=(self._buff_t > 0.0))
+            return
         sphere.update_pos(now)      # С†РµРЅС‚СЂ СЃС„РµСЂС‹ Р’ РњРћРњР•РќРў Р Р•Р—Рђ (= РєР°Рє РЅР° СЌРєСЂР°РЅРµ)
         sphere.die(now)
         self._remove(sphere)        # РІРёРґР¶РµС‚ СѓР±РёСЂР°РµРј, Р·РІРµР·РґР° РіР°СЃРЅРµС‚ РІ fx
@@ -818,7 +895,17 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         self._best_combo = max(self._best_combo, self._combo)
         col = _sphere_rgb(sphere)   # С†РІРµС‚ СЌС„С„РµРєС‚Р° = С†РІРµС‚ СЂР°Р·СЂСѓР±Р»РµРЅРЅРѕР№ Р·РІРµР·РґС‹
         self._last_cut_rgb = tuple(col)      # С†РІРµС‚ РїРѕСЃР»РµРґРЅРµР№ СЃР±РёС‚РѕР№ С„РёРіСѓСЂС‹
-        self._add_score(SCORE_PER_CUT)       # РѕС‡РєРё -- С‚РѕР»СЊРєРѕ СЃС‡С‘С‚ СЃРІРµСЂС…Сѓ
+        if getattr(sphere, 'is_red_dwarf', False):
+            self._add_score(50)              # Красный карлик: бонусные 50 очков
+            regen_pts = 50
+        else:
+            self._add_score(SCORE_PER_CUT)   # РѕС‡РєРё -- С‚РѕР»СЊРєРѕ СЃС‡С‘С‚ СЃРІРµСЂС…Сѓ
+            regen_pts = SCORE_PER_CUT
+        self._hp_regen_pts += regen_pts
+        while self._hp_regen_pts >= 50:
+            self._hp_regen_pts -= 50
+            self.hp = min(self.max_hp, self.hp + 20.0)
+        self._update_hp_bar()
         px, py = float(sphere.x), float(sphere.y)   # РЎРўР РћР“Рћ С†РµРЅС‚СЂ СЃС„РµСЂС‹
         r = float(sphere.radius_at(now))            # РµС‘ СЂР°РґРёСѓСЃ РІ СЌС‚РѕС‚ РєР°РґСЂ
         self._update_mult(px, py, col)              # СЃРµСЂРёСЏ: С‚РѕР»СЊРєРѕ СЃС‡С‘С‚С‡РёРє
@@ -846,6 +933,75 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
             # СЃРµСЂРёСЏ РёР· PERFECT_AT РїРѕРїР°РґР°РЅРёР№ РїРѕРґСЂСЏРґ: РІРѕР»РЅР° РЅР° РІРµСЃСЊ СЌРєСЂР°РЅ;
             # С†РІРµС‚РѕРј СЌС‚РѕР№ СЃР±РёС‚РѕР№ СЃС„РµСЂС‹ РѕРєСЂР°СЃРёС‚СЃСЏ Рё РЅР°РґРїРёСЃСЊ PERFECT!
             self._perfect(px, py, col)
+
+    def _neutron_collapse(self, s, now, empowered):
+        """Коллапс нейтронной звезды: яркая фиолетово-белая вспышка на весь экран
+        и разрез/разлёт всех активных сфер."""
+        # Звук смерти от нейтронной звезды
+        _sdir = os.path.dirname(os.path.abspath(__file__))
+        _snd_paths = [os.path.join(_sdir, 'neutronexp.mp3'), os.path.join(_sdir, 'sfx', 'neutronexp.mp3')]
+        _snd = None
+        for _p in _snd_paths:
+            if os.path.exists(_p):
+                _snd = SoundLoader.load(_p)
+                if _snd is not None:
+                    break
+        if _snd is not None:
+            if getattr(_snd, 'state', '') == 'play':
+                _snd.stop()
+            _snd.volume = getattr(self, 'volume', 1.0)
+            _snd.play()
+        nx, ny = float(s.x), float(s.y)
+
+        # Вспышка коллапса на весь экран: волна (emit_perfect_ring) + ядерная вспышка
+        self.fx.emit_perfect_ring(nx, ny, color=(0.85, 0.35, 1.0))
+        self.fx._spawn(1, nx, ny, speed=(0.0, 0.0),
+                       life=(0.15, 0.25),
+                       size=(_sc(70.0), _sc(110.0)),
+                       color=(1.0, 1.0, 1.0), strength=2.0, shape=SHAPE_FLASH)
+
+        # Удаляем саму нейтронную звезду из активных
+        if s in self._active:
+            self._active.remove(s)
+        self._remove(s)
+
+        # Эффектный взрыв нейтронной звезды: 3 ударных кольца + радиальный разлёт плазмы
+        self.fx.emit_perfect_ring(nx, ny, color=(1.0, 0.9, 1.0))
+        Clock.schedule_once(lambda dt: self.fx.emit_perfect_ring(nx, ny, color=(0.75, 0.2, 1.0)), 0.14)
+        Clock.schedule_once(lambda dt: self.fx.emit_perfect_ring(nx, ny, color=(0.75, 0.2, 1.0)), 0.28)
+        # Плотный радиальный разлёт фиолетово-белых плазменных искр из центра звезды
+        for _ in range(6):
+            self.fx.emit_slice(nx, ny, color=(0.75, 0.2, 1.0), power=1.5, radius=_sc(70.0))
+            self.fx.emit_slice(nx, ny, color=(1.0, 0.9, 1.0), power=1.0, radius=_sc(50.0))
+
+        if empowered:
+            # INCREDIBLE активен: режем все остальные сферы с очками, +100 за нейтронную звезду
+            self._add_score(100)
+            for other in list(self._active):
+                if other is s:
+                    continue
+                if getattr(other, 'is_neutron', False):
+                    continue
+                self._slice(other, now)
+        else:
+            # Обычный режим: стоп спавна, состояние коллапса, разлёт всех сфер
+            # без начисления очков и без потери ХП
+            self.state = 'collapsing'
+            for other in list(self._active):
+                if other is s:
+                    continue
+                if getattr(other, 'is_neutron', False):
+                    continue
+                ocol = _sphere_rgb(other)
+                orad = other.radius_at(now)
+                self.fx.emit_slice(other.x, other.y, color=ocol, power=1.0, radius=orad)
+                self.fx.slice_halves(other.x, other.y, radius=orad,
+                                     color=ocol, angle=CUT_ANGLE, power=1.0)
+                if other in self._active:
+                    self._active.remove(other)
+                self._remove(other)
+            # Через 1.3 с — проверка автоповтора / меню поражения
+            Clock.schedule_once(lambda dt: self._death_delayed(), 1.3)
 
     def float_text(self, text, x, y, rgb=None, font=_sc(40), life=None,
                    anchor='center', bold=True):
@@ -1007,6 +1163,9 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
                 if d <= r + sr:
                     print('[HIT] РёСЃРєСЂР° СЃРІР°СЂРєРё: РґРѕ С†РµРЅС‚СЂР° %.1f px '
                           '(СЃС„РµСЂР° r=%.1f, РёСЃРєСЂР° %.1f)' % (d, r, sr))
+                    if getattr(s, 'is_neutron', False):
+                        self._neutron_collapse(s, now, empowered=(self._buff_t > 0.0))
+                        return
                     self._slice(s, now)
 
     # --- С‚Р°С‡-РѕР±СЂР°Р±РѕС‚С‡РёРє: РўРђРџ С‚РѕР¶Рµ СЂРµР¶РµС‚ --------------------------------------
@@ -1062,6 +1221,14 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
 
     def reset(self):
         """Р—Р°РЅРѕРІРѕ: СЃС‡С‘С‚/РєРѕРјР±Рѕ/СѓРєР°Р·Р°С‚РµР»СЊ/РЅРѕС‚С‹ СЃ РЅСѓР»СЏ."""
+        self._close_all_menus()
+        gom = getattr(self, '_game_over_menu', None)
+        if gom is not None and gom.parent is not None:
+            try:
+                self.remove_widget(gom)
+            except Exception:
+                pass
+        self._game_over_menu = None
         for n in list(self._active):
             self._remove(n)
         self._active = []
@@ -1075,6 +1242,9 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         self._combo = 0
         self._best_combo = 0
         self._nmiss = 0
+        self.hp = 100.0
+        self.max_hp = 100.0
+        self._hp_regen_pts = 0          # Очки за срезы, накопленные для регена щита (+20.0 HP за 50 очков)
         self._last_cut_rgb = PERFECT_RGB   # С†РІРµС‚ РїРѕСЃР»РµРґРЅРµР№ СЃР±РёС‚РѕР№ С„РёРіСѓСЂС‹
         self._mult_lbl = None
         self._score_lbl.set_text('0')
@@ -1084,7 +1254,8 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         self._buff_t = 0.0
         self._bar_w.set_value(0.0, color=PERFECT_RGB)
         self._paused_pos = 0.0
-        self._perf_start = None
+        self._perf_start = time.perf_counter()
+        self.start_timestamp = self._perf_start
         self.real_duration = 0.0
         self._arm_text = ''
         self._force_figure = None    # РЅРѕРІР°СЏ РїР°СЂС‚РёСЏ: Р±РµР· С„РѕСЂСЃР° РІРёС‚СЂРёРЅС‹
@@ -1095,7 +1266,25 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         self.color_last_seen = {}
         self.color_pick_no = 0
         self._stop_sound()
-        self.state = 'ready'
+        if self._sound is not None:
+            try:
+                self._sound.play()
+            except Exception:
+                pass
+        self.state = 'playing'
+        self._update_hp_bar()
+
+    def _death_delayed(self, _dt=0):
+        """После смерти: 0.5 с автоповтор или меню поражения."""
+        if getattr(self, 'auto_retry', False):
+            self._auto_restart_attempt()
+        else:
+            self._trigger_game_over()
+
+    def _auto_restart_attempt(self, _dt=0):
+        """Счётчик попыток + мгновенный рестарт с 0.0 с."""
+        self._attempt = getattr(self, '_attempt', 0) + 1
+        self.reset()
 
     # --- РіР»Р°РІРЅС‹Р№ С†РёРєР» --------------------------------------------------------
     def update(self, dt):
@@ -1121,14 +1310,14 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
                 now = float(getattr(self, 'game_time', 0.0))
                 ratio = max(0.0, min(1.0, now / dur))
             self._pb_ratio = ratio
-            self._pb_bg.pos = (self.x, self.y)
+            self._pb_bg.pos = (self.x, self.height - h_bar)
             self._pb_bg.size = (self.width, h_bar)
-            self._pb_fg.pos = (self.x, self.y)
+            self._pb_fg.pos = (self.x, self.height - h_bar)
             self._pb_fg.size = (self.width * ratio, h_bar)
         else:
-            self._pb_bg.pos = (self.x, self.y)
+            self._pb_bg.pos = (self.x, self.height - h_bar)
             self._pb_bg.size = (0.0, 0.0)
-            self._pb_fg.pos = (self.x, self.y)
+            self._pb_fg.pos = (self.x, self.height - h_bar)
             self._pb_fg.size = (0.0, 0.0)
 
         # --- С„РѕРЅ РіРёРїРµСЂСЃРєРѕСЂРѕСЃС‚Рё: РІРёРґРµРЅ РІ ready/playing/paused, СЃРєСЂС‹С‚ РёРЅР°С‡Рµ -----
@@ -1187,7 +1376,7 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
             # РћСЃС‚Р°Р»СЊРЅС‹Рµ РіР°СЃСЏС‚СЃСЏ (fade = 0.0) вЂ” РјСѓСЃРѕСЂРЅС‹С… РїРёРєСЃРµР»РµР№ РІ СѓРіР»Сѓ
             # (0, 0) РЅРµ СЃРѕР·РґР°СЋС‚, С‚.Рє. РєР°Р¶РґР°СЏ РїСЂРёР±РёС‚Р° Рє СЃРІРѕРµР№ СЃС‚СЂРѕРєРµ.
             stars = []
-            active_kind = self._fx_kind if self._fx_kind in ('star', 'cube', 'water') else 'star'
+            active_kind = self._fx_kind if self._fx_kind in ('star', 'cube', 'water', 'neutron') else 'star'
             # Р”РёРЅР°РјРёС‡РµСЃРєРё РѕР±РЅРѕРІР»СЏРµРј "РїРёРЅ" РїРѕР·РёС†РёР№: РїСЂРё РїРµСЂРІРѕРј СЃС‚Р°СЂС‚Рµ РѕРєРЅРѕ РµС‰С‘
             # РјРѕРіР»Рѕ РЅРµ РёРјРµС‚СЊ СЂРµР°Р»СЊРЅРѕРіРѕ СЂР°Р·РјРµСЂР°, Рё С„РёРіСѓСЂС‹ РјРѕРіР»Рё РѕСЃС‚Р°С‚СЊСЃСЏ РІ (0,0).
             # РљР°Рє С‚РѕР»СЊРєРѕ Kivy Р·Р°РґР°СЃС‚ self.width/self.height вЂ” С„РёРіСѓСЂС‹ РјРіРЅРѕРІРµРЅРЅРѕ
@@ -1337,6 +1526,42 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
                                damp=(0.85, 0.92), shape=0.0, follow_vel=1,
                                weld=False)
 
+        # Проверка гибели при потере щита (hp <= 0)
+        if self.hp <= 0.0:
+            self._stop_sound()
+            # Звук смерти от потери щита
+            _ldir = os.path.dirname(os.path.abspath(__file__))
+            _lpaths = [os.path.join(_ldir, 'lose.mp3'), os.path.join(_ldir, 'sfx', 'lose.mp3')]
+            _lsnd = None
+            for _p in _lpaths:
+                if os.path.exists(_p):
+                    _lsnd = SoundLoader.load(_p)
+                    if _lsnd is not None:
+                        break
+            if _lsnd is not None:
+                if getattr(_lsnd, 'state', '') == 'play':
+                    _lsnd.stop()
+                _lsnd.volume = getattr(self, 'volume', 1.0)
+                _lsnd.play()
+            self.state = 'collapsing'
+            # Яркая красная вспышка на весь экран
+            self.fx._spawn(1, self.width / 2, self.height / 2,
+                           life=(0.15, 0.25),
+                           size=(_sc(70.0), _sc(110.0)),
+                           color=(1.0, 0.12, 0.12), strength=2.0, shape=SHAPE_FLASH)
+            # Разбить все активные сферы на красные осколки (без очков)
+            for _other in list(self._active):
+                _ocol = (1.0, 0.12, 0.12)
+                _orad = getattr(_other, 'radius', _sc(10.0))
+                self.fx.emit_slice(_other.x, _other.y, color=_ocol, power=1.0, radius=_orad)
+                self.fx.slice_halves(_other.x, _other.y, radius=_orad,
+                                     color=_ocol, angle=CUT_ANGLE, power=1.0)
+                if _other in self._active:
+                    self._active.remove(_other)
+                self._remove(_other)
+            # Через 0.5 с — меню поражения / автоповтор
+            Clock.schedule_once(lambda dt: self._death_delayed(), 0.5)
+
         # --- РџРћР”РЁРђР“Р 200 Р“С†: СЂРµР· РїСЂРѕРІРµСЂСЏРµС‚СЃСЏ РЅРµ СЂР°Р· Р·Р° РєР°РґСЂ, Р° РєР°Р¶РґС‹Рµ ~5 РјСЃ ---
         # Kivy Р·РѕРІС‘С‚ update() СЂР°Р· Р·Р° РєР°РґСЂ (60 Р“С†), РїРѕСЌС‚РѕРјСѓ РґСЂРѕР±РёРј РёРЅС‚РµСЂРІР°Р»
         # РєР°РґСЂР°: РїРѕР·РёС†РёРё СЃС„РµСЂ Р±РµСЂСѓС‚СЃСЏ РёР· С‚РѕС‡РЅРѕР№ С„РѕСЂРјСѓР»С‹ pos_at(t), Р»РµР·РІРёРµ
@@ -1352,6 +1577,8 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
             t1 = prev_now + span * k1 if span else now
             self._spawn_due(t1)              # РІС‹С‡РёСЃР»СЏРµС‚ self.ahead_ticks
             # РўРРљ-Р‘РђР—РРЎРќР«Р™ РЎРџРђР’Рќ: РЅРѕС‚Р° СЂРѕР¶РґР°РµС‚СЃСЏ РєРѕРіРґР° hit_tick - ahead_ticks <= current_tick
+            if self.state != 'playing':
+                continue  # коллапс/конец игры — спавн новых нот остановлен
             while (self.note_pointer < len(self.level_notes)
                    and (self.level_notes[self.note_pointer]["tick"] - self.ahead_ticks) <= current_game_tick):
                 note_data = self.level_notes[self.note_pointer]
@@ -1391,21 +1618,33 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         for s in list(self._active):
             if s.dead:
                 if s.die_done(now):            # РїРѕРіР°СЃР»Р° -- СѓР±РёСЂР°РµРј
-                    self._active.remove(s)
+                    if s in self._active:
+                        self._active.remove(s)
                     self._remove(s)
                 else:
-                    stars.append(s.star_state(now))   # СЂР°СЃС‚РІРѕСЂРµРЅРёРµ РїРѕ РєР°РґСЂР°Рј
+                    stars.append(s.star_state(now))   # нейтронная звезда — через общий шейдерный список stars
                 continue
             if s.should_remove(now):
-                self._active.remove(s)
+                if s in self._active:
+                    self._active.remove(s)
                 self._remove(s)
+                if getattr(s, 'is_neutron', False):
+                    # Нейтронная звезда улетела за экран — просто удаляем:
+                    # без потери ХП, без увеличения _nmiss и без сброса комбо.
+                    continue
                 self._nmiss += 1
+                self.hp = max(0.0, self.hp - 20.0)
+                self._update_hp_bar()
+                if self.hp <= 0.0 and self.state == 'playing':
+                    Clock.schedule_once(lambda dt: self._death_delayed(), 0.5)
+                if self.state != 'playing':
+                    break
                 # СЃРµСЂРёСЏ РїРѕРїР°РґР°РЅРёР№ РѕР±РѕСЂРІР°Р»Р°СЃСЊ -> РїСЂРѕСЃС‚Рѕ СЃР±СЂРѕСЃ СЃС‡С‘С‚С‡РёРєР°
                 self._break_streak()
                 print('[MISS] СЃС„РµСЂР° СѓС€Р»Р° РЅРµСЃСЂРµР·Р°РЅРЅРѕР№: dt=%+.0f РјСЃ'
                       % ((now - s.hit_time) * 1000.0))
             else:
-                stars.append(s.star_state(now))
+                stars.append(s.star_state(now))   # нейтронная звезда — через общий шейдерный список stars
         self.fx.set_stars(stars)
 
         # РєРѕРЅРµС† С‚СЂРµРєР°: РјСѓР·С‹РєР° РґРѕРёРіСЂР°Р»Р° -> Р¤РРќРђР›Р¬РќР«Р™ РЎР§РЃРў

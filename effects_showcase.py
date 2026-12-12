@@ -34,9 +34,12 @@ class EffectsShowcaseMixin:
         self.map_name = 'Р­Р¤Р¤Р•РљРўР«'
         self.state = 'effects'
         self._clear_demo()
-        for k in ('star', 'cube', 'water'):
-            self.spawn_demo(k)
-        self._fx_kind = kind if kind in ('star', 'cube', 'water') else 'star'
+        if kind == 'neutron':
+            self.spawn_demo('neutron')
+        else:
+            for k in ('star', 'cube', 'water'):
+                self.spawn_demo(k)
+        self._fx_kind = kind if kind in ('star', 'cube', 'water', 'neutron') else 'star'
         self._force_figure = self._fx_kind
         active = self._fx_kind
         Clock.schedule_once(lambda _dt: self.spawn_demo(active), 0.1)
@@ -58,20 +61,29 @@ class EffectsShowcaseMixin:
 
         kind: 'star' | 'cube' | 'water'.
         """
-        if kind not in ('star', 'cube', 'water'):
+        if kind not in ('star', 'cube', 'water', 'neutron'):
             kind = 'star'
         if kind in self._demos:
             self._remove(self._demos[kind])
         w = self.width if self.width > 100 else 800
         h = self.height if self.height > 100 else 600
-        idx = ('star', 'cube', 'water').index(kind)
-        py = h * 0.5 + 4 * 24.0 - idx * 56.0
-        if self._in_scale_mode and kind == 'star':
-            py = h * 0.52
-        px = w * 0.75
-        s = FlySphere(px, py, 0.0, 1.0, 0.0, kind='kick',
-                      screen_w=w, screen_h=h, figure=kind,
-                      rgb=figure_rgb(kind, self._fx_clock), pin=(px, py))
+        if kind == 'neutron':
+            # живая демо-модель нейтронной звезды справа на витрине
+            px = w * 0.75
+            py = h * 0.5
+            s = FlySphere(px, py, 0.0, 1.0, 0.0, kind='kick',
+                          screen_w=w, screen_h=h, figure='star',
+                          rgb=figure_rgb('star', self._fx_clock),
+                          is_neutron=True, pin=(px, py))
+        else:
+            idx = ('star', 'cube', 'water').index(kind)
+            py = h * 0.5 + 4 * 24.0 - idx * 56.0
+            if self._in_scale_mode and kind == 'star':
+                py = h * 0.52
+            px = w * 0.75
+            s = FlySphere(px, py, 0.0, 1.0, 0.0, kind='kick',
+                          screen_w=w, screen_h=h, figure=kind,
+                          rgb=figure_rgb(kind, self._fx_clock), pin=(px, py))
         self._demos[kind] = s
         self._active.append(s)
         self.add_widget(s)

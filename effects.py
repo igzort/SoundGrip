@@ -293,7 +293,14 @@ void main(void) {
         vec3 starColor = vec3(1.0);
         float brightness = 3.5;
         float coronaFalloff = 4.0;
-        if (st > 5.5) {
+        if (st > 6.5) {
+            /* STAR_NEUTRON: насыщенный неоново-фиолетовый цвет, плавная
+               неоновая корона без белого кольца снаружи и зернистая плазма
+               внутри диска, кипящая при вращении сферы. */
+            starColor = vec3(0.65, 0.12, 0.98);
+            brightness = 2.6;
+            coronaFalloff = 4.5;
+        } else if (st > 5.5) {
             /* STAR_CUSTOM: цвет прогрессии мелодии из CPU (v_color.rgb),
                brightness мягче палитры — гамма не выгорает в белое */
             starColor = v_color.rgb;
@@ -328,6 +335,23 @@ void main(void) {
                                   pow(clamp(distFactor, 0.0, 1.0), 2.0));
         float edgeRim = smoothstep(0.5, 1.0, distFactor) * 1.5;
         vec3 diskColor = starColor * (limbDarkening + edgeRim) * brightness;
+        if (st > 6.5 && dist < targetRadius) {
+            /* Вращающаяся зернистая 2D-плазма внутри диска: высокочастотные
+               sin/cos интерференции по повёрнутым координатам + яркие
+               белые/розовые прожилки и гранулы плазмы. */
+            float ang = fx_time * 0.9;
+            float ca = cos(ang), sa = sin(ang);
+            vec2 pr = vec2(ca * p.x - sa * p.y, sa * p.x + ca * p.y);
+            vec2 q = pr / (targetRadius + 0.0001);
+            float n1 = sin(q.x * 13.0 + sin(q.y * 11.0 + fx_time * 2.0));
+            float n2 = cos(q.y * 16.0 - cos(q.x * 9.0 - fx_time * 1.5));
+            float n3 = sin(q.x * 7.0 + q.y * 7.0 + fx_time * 3.0);
+            float plasma = fract((0.7 * n1 + 0.6 * n2 + 0.5 * n3) * 21.0);
+            float veins = smoothstep(0.86, 1.0, plasma);
+            vec3 veinColor = vec3(1.0, 0.85, 1.0);
+            diskColor = mix(diskColor, veinColor, veins * 1.2);
+            diskColor += starColor * plasma * 0.45;
+        }
         float bodyMask = smoothstep(targetRadius,
                                     targetRadius - 0.008 * starScale, dist);
         finalColor += diskColor * bodyMask;
@@ -837,6 +861,8 @@ SHAPE_HOLE = 13.0   # чёрная дыра (параллелограмм)
 SHAPE_GENESIS_STAR = 14.0  # звезда по клику из Genesis (space_effect4.glsl)
 STAR_CUSTOM = 6.0          # a1-маркер: цвет звезды из v_color.rgb (прогрессия
                            # мелодии), а не из палитры типа 0..5
+STAR_NEUTRON = 7.0         # a1-маркер: нейтронная звезда — неоново-фиолетовое
+                           # тело со вращающейся зернистой плазмой внутри диска
 SHAPE_HALF = 15.0   # половинка разрезанной звезды (Fruit Ninja)
 SHAPE_REMNANT = 16.0  # остывающая целая звезда (мост сфера -> половинки)
 SHAPE_CUBE_WIRE = 17.0  # КУБ: цельный куб (фигура) / такой же кубик (осколок)

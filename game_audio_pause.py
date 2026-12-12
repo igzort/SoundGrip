@@ -151,6 +151,7 @@ class GameAudioPauseMixin:
         track -- РёР· РјРµРЅСЋ <Р’С‹Р±РѕСЂ РјРµР»РѕРґРёРё>. Р‘РµР· РЅРµРіРѕ Р±РµСЂС‘Рј РєР°СЂС‚Сѓ РїРѕ РёРјРµРЅРё
         (python main.py --map=backinblack) СЃ WAV РёР· SONGS.
         """
+        self._close_all_menus()
         # Модульные функции load_map / _map_from_argv / _sound_path_for живут в main.py;
         # импортируем их лениво, чтобы не создать циклический импорт при загрузке модуля.
         from main import load_map, _map_from_argv, _sound_path_for
@@ -260,6 +261,9 @@ class GameAudioPauseMixin:
         self.track_duration = max(audio_dur, max_note_t + 2.0, map_dur)
         print('[SoundGrip] track_duration=%.1f (sound=%.1f, max_note=%.1f, map=%.1f)'
               % (self.track_duration, sound_dur, max_note_t, map_dur))
+        self.hp = 100.0
+        self.max_hp = 100.0
+        self._update_hp_bar()
 
     def set_volume(self, v):
         """Р“СЂРѕРјРєРѕСЃС‚СЊ РјСѓР·С‹РєРё (0..1) -- РёР· РїСѓРЅРєС‚Р° РјРµРЅСЋ <Р—РІСѓРє> / РїР°РЅРµР»Рё РїР°СѓР·С‹."""
@@ -417,6 +421,9 @@ class GameAudioPauseMixin:
         """РџРѕРєР°Р·Р°С‚СЊ РѕРєРЅРѕ РїР°СѓР·С‹: РїРѕР»РЅРѕСЌРєСЂР°РЅРЅС‹Р№ СЃР»РѕР№ (Р·Р°С‚РµРјРЅРµРЅРёРµ 0.65) СЃ
         С†РµРЅС‚СЂР°Р»СЊРЅРѕР№ РЅРµРѕРЅРѕРІРѕР№ РїР°РЅРµР»СЊСЋ -- С†РµРЅС‚СЂРѕРІРєСѓ РґРµСЂР¶РёС‚ pos_hint РїР°РЅРµР»Рё,
         СЂСѓРєР°РјРё size/pos РЅРµ РґРІРёРіР°РµРј."""
+        if getattr(self, 'state', '') in ('gameover', 'collapsing'):
+            return
+        self._close_all_menus()
         if self._pause_menu is None:
             self._pause_menu = PauseMenu(
                 on_resume=self.toggle_pause,

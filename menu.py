@@ -32,6 +32,7 @@ import os
 import struct
 import tempfile
 import wave
+from constants import DEV_MODE
 
 import tracks as tracklib
 
@@ -337,7 +338,7 @@ class MenuWidget(FloatLayout):
         self.status = ''
         self._rows = []
         self._items = []
-        self._fx_active = {'star': True, 'cube': False, 'water': False}
+        self._fx_active = {'star': True, 'cube': False, 'water': False, 'neutron': True}
         self._sel = -1          # -1 = клавиатурный выбор не активен (сенсорный экран)
         self._touch_lock_until = 0.0   # кулдаун защиты от сквозного клика (сек)
         self._neon_squares = []        # квадратные неоновые кнопки (offset / scale)
@@ -439,14 +440,27 @@ class MenuWidget(FloatLayout):
 
         # --- определяем строки для текущего режима ---
         if self.mode == 'effects':
+            self._rows = [
+                ('Звёзды', self._open_effects_stars, None),
+                ('Нейтронная звезда', self._open_effects_neutron, None),
+                ('Назад', self.back, None),
+            ]
+            self.status = 'эффекты: выберите категорию'
+        elif self.mode == 'effects_stars':
             self._rows = []
             for kind in FX_KINDS:
                 self._rows.append(
                     (FX_LABELS[kind],
                      lambda k=kind: self._fx_toggle(k),
                      kind))
-            self._rows.append(('Назад', self.back, None))
+            self._rows.append(('Назад', self._back_to_effects, None))
             self.status = 'неоновый квадрат = эффект включён в игре'
+        elif self.mode == 'effects_neutron':
+            self._rows = [
+                ('Нейтронная звезда', lambda: self._fx_toggle('neutron'), 'neutron'),
+                ('Назад', self._back_to_effects, None),
+            ]
+            self.status = 'живая демо-модель на витрине'
         elif self.mode == 'sound':
             self._rows = [
                 ('Назад', self.back, None),
@@ -472,9 +486,10 @@ class MenuWidget(FloatLayout):
                 ('Звук и вибрация', self._open_sound, None),
                 ('Задержка звука', self._open_offset, None),
                 ('Масштаб', self._open_scale, None),
-                ('Режим: %s' % self._spawn_mode_label(), self._cycle_spawn_mode, None),
-                ('Назад', self.back, None),
             ]
+            if DEV_MODE:
+                self._rows.append(('Режим: %s' % self._spawn_mode_label(), self._cycle_spawn_mode, None))
+            self._rows.append(('Назад', self.back, None))
             self.status = 'Настройки'
         elif self.mode == 'tracks':
             self._rows = []
@@ -562,7 +577,7 @@ class MenuWidget(FloatLayout):
         if self._sel >= 0:
             self._sel = min(self._sel, max(0, len(self._items) - 1))
         # сенсорный экран: ничего не подсвечиваем клавиатурно, пока не нажаты ↑/↓
-        if self.mode in ('effects', 'scale'):
+        if self.mode in ('effects', 'effects_stars', 'effects_neutron', 'scale'):
             # неоном горит только строка текущего активного эффекта;
             # кнопка «Назад» не подсвечивается
             for i, mi in enumerate(self._items):
@@ -585,21 +600,46 @@ class MenuWidget(FloatLayout):
         self.rebuild()
 
     def _open_effects(self):
-        """Войти в подменю Эффекты — запросить демо-поле через колбэк."""
+        """Открыть корневой экран выбора категории эффектов."""
         self.mode = 'effects'
+        self.status = 'эффекты: выберите категорию'
+        self._sel = -1
+        self.rebuild()
+
+    def _open_effects_stars(self):
+        """Подкатегория «Звёзды»: чекбоксы star / cube / water."""
+        self.mode = 'effects_stars'
         self.status = 'неоновый квадрат = эффект включён в игре'
         self._sel = -1
         self.rebuild()
-        # Запросить у main.py показ демо-поля с текущим активным эффектом
-        # (через колбэк, не через прямой доступ к self._game).
         active_kind = next((k for k in FX_KINDS if self._fx_active.get(k, False)),
                            FX_KINDS[0])
         self.on_effects(active_kind)
 
+    def _open_effects_neutron(self):
+        """Подкатегория «Нейтронная звезда»: живая демо-модель на витрине."""
+        self.mode = 'effects_neutron'
+        self.status = 'живая демо-модель на витрине'
+        self._sel = -1
+        self.rebuild()
+        self.on_effects('neutron')
+
+    def _back_to_effects(self):
+        """Вернуться из подкатегории эффектов в корень."""
+        self.mode = 'effects'
+        self.status = 'эффекты: выберите категорию'
+        self._sel = -1
+        self.rebuild()
+
     def show_effects(self, kind='both'):
         """Вызывается из main.py start_effects после показа демо-поля."""
         self.active = True
-        self.mode = 'effects'
+        if kind == 'neutron':
+            self.mode = 'effects_neutron'
+        elif kind in ('star', 'cube', 'water'):
+            self.mode = 'effects_stars'
+        else:
+            self.mode = 'effects'
         self.status = 'неоновый квадрат = эффект включён в игре'
         self._sel = -1
         self.rebuild()
@@ -681,6 +721,19 @@ class MenuWidget(FloatLayout):
                     pass
             self.mode = 'options'
             self.status = 'Настройки'
+            self._sel = -1
+            self.rebuild()
+            return
+        # из подкатегорий эффектов — обратно в корень Эффектов (демо не останавливаем)
+        if self.mode == 'effects_stars':
+            self.mode = 'effects'
+            self.status = 'эффекты: выберите категорию'
+            self._sel = -1
+            self.rebuild()
+            return
+        if self.mode == 'effects_neutron':
+            self.mode = 'effects'
+            self.status = 'эффекты: выберите категорию'
             self._sel = -1
             self.rebuild()
             return
@@ -920,10 +973,14 @@ class MenuWidget(FloatLayout):
     # FIX #1: toggle эффекта — ТОЛЬКО флаг + колбэк, НИКАКОГО self._game!
     # ------------------------------------------------------------------ #
     def _fx_toggle(self, kind):
-        # Радио-кнопки: только один эффект активен одновременно.
-        # Всегда остаётся ровно один True — нельзя выключить все эффекты.
-        for k in FX_KINDS:
-            self._fx_active[k] = (k == kind)
+        if kind == 'neutron':
+            # простой чекбокс: вкл/выкл нейтронной звезды (демо-витрина)
+            self._fx_active['neutron'] = not self._fx_active.get('neutron', False)
+        else:
+            # Радио-кнопки: только один эффект активен одновременно.
+            # Всегда остаётся ровно один True — нельзя выключить все эффекты.
+            for k in FX_KINDS:
+                self._fx_active[k] = (k == kind)
         self.rebuild()
         self.on_effects(kind)
 

@@ -6,6 +6,7 @@
 import time
 
 from kivy.animation import Animation
+from kivy.app import App
 from kivy.clock import Clock
 from kivy.config import Config
 from kivy.core.text import Label as CoreLabel
@@ -31,7 +32,7 @@ from kivy.uix.switch import Switch
 from kivy.uix.widget import Widget
 from kivy.utils import platform
 
-from menu import COL_NEON_SUBTLE, _click_play
+from menu import COL_NEON_SUBTLE, COL_NEON_CYAN, COL_NEON_WHITE, _click_play
 
 
 def _sc(v):
@@ -322,6 +323,9 @@ class PauseMenuItem(Widget):
         self._last_press = 0.0
         self._pressed = False
         self._flash_rects = []
+        self._cb_active = False      # состояние чекбокса (Автоповтор)
+        self._cb_show = False        # показывать ли неоновый квадратик
+        self._cb_rects = []          # canvas-инструкции чекбокса
         self._label = Label(
             text=text,
             font_size=_sc(20),
@@ -344,6 +348,7 @@ class PauseMenuItem(Widget):
             self.y + max(0.0, (self.height - lh) / 2.0),
         )
         self._redraw()
+        self._redraw_cb()
 
     def _redraw(self, *args):
         """Перерисовать неоновую вспышку с актуальными координатами текста."""
@@ -376,6 +381,44 @@ class PauseMenuItem(Widget):
             self._flash_rects.append(
                 Rectangle(texture=tex, pos=(lx, ly), size=(tw, th))
             )
+
+    def set_cb(self, active):
+        """Установить состояние чекбокса и перерисовать квадратик."""
+        self._cb_active = bool(active)
+        self._redraw_cb()
+
+    def _redraw_cb(self):
+        """Нарисовать неоновый чекбокс-квадрат справа от текста (стиль MenuItem)."""
+        for r in list(self._cb_rects):
+            try:
+                self.canvas.after.remove(r)
+            except Exception:
+                pass
+        self._cb_rects.clear()
+        if not self._cb_show:
+            return
+        bs = _sc(22.0)
+        bx = self.x + self.width - bs - _sc(14.0)
+        by = self.center_y - bs * 0.5
+        with self.canvas.after:
+            if self._cb_active:
+                Color(*COL_NEON_CYAN)
+                for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2),
+                               (-1, -1), (-1, 1), (1, -1), (1, -1)):
+                    self._cb_rects.append(
+                        Rectangle(pos=(bx + dx, by + dy), size=(bs, bs)))
+                Color(*COL_NEON_WHITE)
+                self._cb_rects.append(Rectangle(pos=(bx, by), size=(bs, bs)))
+            else:
+                Color(*COL_NEON_SUBTLE)
+                self._cb_rects.append(
+                    Line(points=[bx, by, bx + bs, by], width=_sc(1.5)))
+                self._cb_rects.append(
+                    Line(points=[bx + bs, by, bx + bs, by + bs], width=_sc(1.5)))
+                self._cb_rects.append(
+                    Line(points=[bx + bs, by + bs, bx, by + bs], width=_sc(1.5)))
+                self._cb_rects.append(
+                    Line(points=[bx, by + bs, bx, by], width=_sc(1.5)))
 
     def press(self):
         """Вспышка при нажатии и отложенный вызов колбэка."""
@@ -431,12 +474,13 @@ class PauseMenu(FloatLayout):
     def __init__(self, on_resume=None, on_settings=None, on_main_menu=None,
                  on_quit=None, on_volume_delta=None, on_volume_get=None,
                  on_volume_set=None, on_vibration_get=None,
-                 on_vibration_set=None, **kwargs):
+                 on_vibration_set=None, game_over=False, **kwargs):
         super().__init__(**kwargs)
         self.on_resume = on_resume
         self.on_settings = on_settings
         self.on_main_menu = on_main_menu
         self.on_quit = on_quit
+        self._game_over = bool(game_over)
         self._on_volume_delta = on_volume_delta or (lambda _d: None)
         self._on_volume_get = on_volume_get or (lambda: 0.8)
         self._on_volume_set = on_volume_set or (lambda _v: None)
@@ -502,19 +546,56 @@ class PauseMenu(FloatLayout):
         self._items.append(item)
         return item
 
+    def _get_game(self):
+        """Вернуть GameWidget: self.parent, если там auto_retry, иначе App.game."""
+        if hasattr(self.parent, 'auto_retry'):
+            return self.parent
+        return getattr(App.get_running_app(), 'game', None)
+
+    def _toggle_auto_retry(self):
+        """Переключить Автоповтор: состояние + квадратик; при game_over и True — рестарт."""
+        g = self._get_game()
+        if g is None:
+            return
+        new_val = not getattr(g, 'auto_retry', False)
+        g.auto_retry = new_val
+        if getattr(self, '_auto_retry_item', None) is not None:
+            self._auto_retry_item.set_cb(new_val)
+        if self._game_over and new_val and self.on_resume is not None:
+            Clock.schedule_once(lambda _dt: self.on_resume(), 0.08)
 
     def show_main(self):
-        """Слой 1: заголовок ПАУЗА + 4 пункта меню (стиль MenuItem)."""
+        """Слой 1: заголовок + пункты меню (стиль MenuItem).
+
+        В режиме поражения (game_over) показаны только «Повторить» и
+        «Главное меню» — без «Продолжить», «Настройки звука» и «Выход».
+        """
         self._panel.clear_widgets()
         self._items = []
-        self._panel.add_widget(Label(text='ПАУЗА', size_hint=(1, None),
-                                     height=_sc(64), font_size=_sc(20),
-                                     bold=True, italic=True,
-                                     color=COL_NEON_SUBTLE))
-        self._add_item('Продолжить', self.on_resume)
-        self._add_item('Настройки звука', self.on_settings)
-        self._add_item('Главное меню', self.on_main_menu)
-        self._add_item('Выход из игры', self.on_quit)
+        if self._game_over:
+            self._panel.add_widget(Label(text='ПОРАЖЕНИЕ', size_hint=(1, None),
+                                         height=_sc(64), font_size=_sc(20),
+                                         bold=True, italic=True,
+                                         color=COL_NEON_SUBTLE))
+            self._add_item('Повторить', self.on_resume)
+            self._auto_retry_item = self._add_item('Автоповтор', self._toggle_auto_retry)
+            self._auto_retry_item._cb_show = True
+            game = self._get_game()
+            self._auto_retry_item.set_cb(getattr(game, 'auto_retry', False) if game is not None else False)
+            self._add_item('Главное меню', self.on_main_menu)
+        else:
+            self._panel.add_widget(Label(text='ПАУЗА', size_hint=(1, None),
+                                         height=_sc(64), font_size=_sc(20),
+                                         bold=True, italic=True,
+                                         color=COL_NEON_SUBTLE))
+            self._add_item('Продолжить', self.on_resume)
+            self._add_item('Настройки звука', self.on_settings)
+            self._auto_retry_item = self._add_item('Автоповтор', self._toggle_auto_retry)
+            self._auto_retry_item._cb_show = True
+            game = self._get_game()
+            self._auto_retry_item.set_cb(getattr(game, 'auto_retry', False) if game is not None else False)
+            self._add_item('Главное меню', self.on_main_menu)
+            self._add_item('Выход из игры', self.on_quit)
 
     def show_sound(self):
         """Слой 2: <Звук> поверх паузы — громкость, вибрация, Назад.

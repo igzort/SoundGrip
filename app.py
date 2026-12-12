@@ -30,6 +30,7 @@ class RhythmSlasherApp(App):
 
     def build(self):
         from main import GameWidget, _map_from_argv  # локально, чтобы не зациклить импорт main <-> app
+        self.title = 'SoundGrip'
         if Window is not None:
             Window.clearcolor = (0, 0, 0, 1)
         self.volume = 0.8
@@ -183,7 +184,6 @@ class RhythmSlasherApp(App):
             self.root_w.remove_widget(self.menu)
             self.root_w.add_widget(self.menu)
         self.menu.active = True
-        self.menu.show_effects(kind)
         self.menu.show_effects(kind)
         # --- РЎРРќРҐР РћРќРР—РђР¦РРЇ: Р°РєС‚РёРІРЅС‹Рµ С„РёРіСѓСЂС‹ РёРіСЂС‹ <-> С‡РµРєР±РѕРєСЃС‹ РјРµРЅСЋ ---
         # Р±РµР· СЌС‚РѕРіРѕ Р±РёРЅРґС‹ СЌС„С„РµРєС‚РѕРІ РЅРµ СЂР°Р±РѕС‚Р°СЋС‚: РІ РёРіСЂРµ РІСЃРµРіРґР° Р»РµС‚СЏС‚ С‚РѕР»СЊРєРѕ СЃС„РµСЂС‹
