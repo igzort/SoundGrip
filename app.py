@@ -6,6 +6,7 @@
 """
 
 import os
+import json
 import time
 
 from kivy.app import App
@@ -21,6 +22,8 @@ from constants import _sc
 
 from menu import MenuWidget
 
+from progress_store import ProgressStore
+
 class RhythmSlasherApp(App):
     """SoundGrip: СЃС‚Р°СЂС‚РѕРІРѕРµ РјРµРЅСЋ -> РёРіСЂР° -> РјРµРЅСЋ.
 
@@ -33,11 +36,12 @@ class RhythmSlasherApp(App):
         self.title = 'SoundGrip'
         if Window is not None:
             Window.clearcolor = (0, 0, 0, 1)
-        self.volume = 0.8
+        self.volume = self._load_volume(0.8)
         self.spawn_mode = 'auto'   # 'auto' | 'pc' | 'android'
         self._menu_music_playing = False
         self._menu_sound = None
         self._menu_music_lock_until = 0.0
+        self.progress = ProgressStore(self.user_data_dir)
         self.tracks = tracklib.list_tracks()
         want = _map_from_argv()
         self.track = next((t for t in self.tracks if t.map_name == want), None)
@@ -50,7 +54,8 @@ class RhythmSlasherApp(App):
 
         self.root_w = FloatLayout()
         self.game = GameWidget(track=self.track, volume=self.volume,
-                               on_menu=self.show_menu)
+                               on_menu=self.show_menu,
+                               progress=self.progress)
         self.menu = MenuWidget(on_play=self.start_game,
                                on_exit=self.stop,
                                on_volume=self.set_volume,
@@ -58,11 +63,50 @@ class RhythmSlasherApp(App):
                                on_exit_effects=self.exit_effects,
                                on_offset_change=self._on_offset_change,
                                on_scale_change=self._on_scale_change,
-                               on_scale_mode=self._on_scale_mode)
+                               on_scale_mode=self._on_scale_mode,
+                                on_difficulty=self.set_difficulty,
+                               progress=self.progress)
         self.menu.set_game(self.game)          # С‡РµРєР±РѕРєСЃС‹/РґРµРјРѕ <Р­С„С„РµРєС‚С‹>
+        self.menu.set_volume(self.volume)
+        if self._menu_sound is not None:
+            try:
+                self._menu_sound.volume = self.volume
+            except Exception:
+                pass
         Clock.schedule_interval(self.game.update, 0)   # РёРіСЂР°: РєР°Р¶РґС‹Р№ РєР°РґСЂ
         Clock.schedule_interval(self.menu.update, 0)   # РјРµРЅСЋ: РЅР°РІРµРґРµРЅРёРµ
         self.show_menu()
+        return self.root_w
+
+    def _settings_path(self):
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'settings.json')
+
+    def _load_volume(self, default=0.8):
+        try:
+            with open(self._settings_path(), 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            vol = float(data.get('volume', default))
+            return max(0.0, min(1.0, vol))
+        except Exception:
+            return float(default)
+
+    def _save_volume(self):
+        try:
+            path = self._settings_path()
+            data = {}
+            if os.path.exists(path):
+                try:
+                    with open(path, 'r', encoding='utf-8') as f:
+                        data = json.load(f) or {}
+                except Exception:
+                    data = {}
+            if not isinstance(data, dict):
+                data = {}
+            data['volume'] = round(float(self.volume), 4)
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False)
+        except Exception:
+            pass
         return self.root_w
 
     def on_play(self):
@@ -119,6 +163,9 @@ class RhythmSlasherApp(App):
             self.root_w.add_widget(self.menu)
         self.menu.show(self.track)
         self.menu.set_volume(self.volume)
+        # Свежая статистика после игры — обновить цифры в карточке карусели
+        if getattr(self.menu, '_track_carousel', None) is not None:
+            self.menu._track_carousel.refresh_stats()
 
     def start_game(self, track):
         """РќРѕРІР°СЏ РёРіСЂР° / РІС‹Р±СЂР°РЅРЅС‹Р№ С‚СЂРµРє: РєР°СЂС‚Р° РµСЃС‚СЊ -> РёРіСЂР°РµРј, РЅРµС‚ -> СЃРѕР±РµСЂС‘Рј."""
@@ -211,6 +258,7 @@ class RhythmSlasherApp(App):
                 self._menu_sound.volume = self.volume
             except Exception:  # noqa: BLE001
                 pass
+        self._save_volume()
 
     # --- РєРѕР»Р±СЌРєРё РёР· РјРµРЅСЋ: Р·Р°РґРµСЂР¶РєР° Р·РІСѓРєР° / РјР°СЃС€С‚Р°Р± / РІС…РѕРґ РІ СЌРєСЂР°РЅ РјР°СЃС€С‚Р°Р±Р° ---
     def _on_offset_change(self, ms):
@@ -232,6 +280,15 @@ class RhythmSlasherApp(App):
         self.spawn_mode = mode
         if getattr(self, 'game', None) is not None:
             self.game.spawn_mode = mode
+
+    def set_difficulty(self, diff):
+        """Сохранить сложность, обновить GameWidget и перезагрузить сетку нот трека."""
+        self.progress.set_difficulty(diff)
+        if getattr(self, 'game', None) is not None:
+            self.game.difficulty = diff
+            track = getattr(self, 'track', None)
+            if track is not None:
+                self.game.load_track(track)
 
     def _on_scale_mode(self, entering):
         """РџРѕРєР°Р·С‹РІР°РµС‚/СЃРєСЂС‹РІР°РµС‚ РґРµРјРѕ-СЃС„РµСЂСѓ-Р·РІРµР·РґСѓ РІ РїСЂР°РІРѕР№ С‡Р°СЃС‚Рё СЌРєСЂР°РЅР°

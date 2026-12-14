@@ -101,6 +101,9 @@ def list_tracks(base_dir=BASE_DIR, maps_dir=MAPS_DIR):
             continue
         if not name.lower().endswith(AUDIO_EXT):
             continue
+        stem = os.path.splitext(name)[0].lower()
+        if stem in ('lose', 'neutronexp'):
+            continue
         path = os.path.join(base_dir, name)
         if os.path.isfile(path):
             out.append(Track(path, maps_dir))

@@ -1529,7 +1529,7 @@ class ParticleFx(FloatLayout):
         return max(self.height, 1.0)
 
     def add_trail(self, x1, y1, x2, y2, width=_sc(9.0), life=(0.10, 0.16),
-                  tip=None):
+                  tip=None, orange_stream=False):
         """Метеорный след курсора — как разрез в Genesis (space_effect3):
         белое неоновое ядро + циановый слой + изумрудно-циановая аура.
         Рисуется по сегменту движения мыши, слои тают за life.
@@ -1537,6 +1537,10 @@ class ParticleFx(FloatLayout):
         tip=(r,g,b) — «сварка» на КОНЦЕ следа: крупное (×3) горячее ядро и веер
         жёлтых искр в стороны; искры пролетают ~WELD_TRIP (три диаметра
         сферы) и гаснут через WELD_LIFE (бенгальский огонь INCREDIBLE).
+
+        orange_stream — если True, перекрашивает базовые слои SHAPE_BEAM
+        (внешняя аура и средний слой) в оранжево-красные оттенки луча
+        резака; яркое ядро остаётся белым. Сварка и искры не добавляются.
         """
         seg_len = math.hypot(x2 - x1, y2 - y1)
         if seg_len < 3.0:
@@ -1545,15 +1549,23 @@ class ParticleFx(FloatLayout):
         mx = (x1 + x2) * 0.5
         my = (y1 + y2) * 0.5
         elong = (max(seg_len / width, 1.2),) * 2
-        # 1) широкая изумрудно-циановая аура (космическое свечение)
+        # базовые цвета луча: изумрудно-циановые, или оранжево-красные
+        # при orange_stream (перекраска луча резака)
+        aura_color = (0.04, 0.62, 0.48)
+        mid_color = (0.30, 0.85, 0.80)
+        if orange_stream:
+            aura_color = (1.0, 0.25, 0.05)
+            mid_color = (1.0, 0.55, 0.10)
+
+        # 1) широкая аура (космическое свечение)
         self._spawn(1, mx, my, speed=(0.0, 0.0), ang0=ang, spread=0.0,
                     life=life, size=(width * 2.6, 4.0),
-                    elong=elong, color=(0.04, 0.62, 0.48), strength=0.9,
+                    elong=elong, color=aura_color, strength=0.9,
                     shape=SHAPE_BEAM, follow_vel=0)
-        # 2) циановый средний слой
+        # 2) средний слой
         self._spawn(1, mx, my, speed=(0.0, 0.0), ang0=ang, spread=0.0,
                     life=life, size=(width * 1.4, 3.0),
-                    elong=elong, color=(0.30, 0.85, 0.80), strength=1.1,
+                    elong=elong, color=mid_color, strength=1.1,
                     shape=SHAPE_BEAM, follow_vel=0)
         # 3) белое неоновое ядро
         self._spawn(1, mx, my, speed=(0.0, 0.0), ang0=ang, spread=0.0,

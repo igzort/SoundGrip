@@ -20,6 +20,7 @@ from kivy.properties import NumericProperty
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.widget import Widget
 from kivy.uix.slider import Slider
+from track_carousel import TrackCarouselView
 from kivy.uix.switch import Switch
 from kivy.uix.label import Label
 from kivy.app import App
@@ -315,7 +316,8 @@ class MenuWidget(FloatLayout):
     def __init__(self, on_play=None, on_exit=None, on_volume=None,
                  on_effects=None, on_exit_effects=None,
                  on_offset_change=None, on_scale_change=None,
-                 on_scale_mode=None, **kw):
+                 on_scale_mode=None, on_difficulty=None, progress=None,
+                 **kw):
         super().__init__(**kw)
         self.on_play = on_play or (lambda _t: None)
         self.on_exit = on_exit or (lambda: None)
@@ -325,6 +327,9 @@ class MenuWidget(FloatLayout):
         self.on_offset_change = on_offset_change or (lambda _v: None)
         self.on_scale_change = on_scale_change or (lambda _v: None)
         self.on_scale_mode = on_scale_mode or (lambda _entering: None)
+        self.on_difficulty = on_difficulty or (lambda _d: None)
+        self.progress = progress
+        self._track_carousel = None
         # Меню НЕ хранит ссылку на GameWidget — никакого спавна объектов!
 
         self.active = True
@@ -437,6 +442,7 @@ class MenuWidget(FloatLayout):
         """Перестроить меню для текущего self.mode и self._rows."""
         self.clear_widgets()
         self._items = []
+        self._track_carousel = None
 
         # --- определяем строки для текущего режима ---
         if self.mode == 'effects':
@@ -492,17 +498,13 @@ class MenuWidget(FloatLayout):
             self._rows.append(('Назад', self.back, None))
             self.status = 'Настройки'
         elif self.mode == 'tracks':
-            self._rows = []
-            for i, t in enumerate(self.tracks):
-                # строгая нумерация без декоративных знаков > / + / …
-                txt = '%d.%s' % (i + 1, str(t.title)[:44])
-                # FIX #2: передаём реальный объект Track в on_play!
-                self._rows.append(
-                    (txt, lambda tr=t: self.on_play(tr), None))
-            if not self.tracks:
-                self._rows.append(('треки не найдены', None, None))
-            self._rows.append(('Назад', self.back, None))
+            self._rows = [('Назад', self.back, None)]
             self.status = self._track_status()
+            self._track_carousel = TrackCarouselView(
+                tracks=self.tracks, progress=self.progress,
+                on_play=self.on_play, on_difficulty=self.on_difficulty,
+                initial_idx=self.track_idx)
+            self.add_widget(self._track_carousel)
         elif self.mode == 'main':
             self._rows = [
                 ('Выбор мелодии', self._open_tracks, None),
@@ -546,6 +548,10 @@ class MenuWidget(FloatLayout):
                 th_text = cl.texture.size[1]
                 bottom_text_y = start_y - 2 * line_h - th_text * 0.5
                 y = bottom_text_y - _sc(56)
+                x = cx - tw * 0.5
+            elif self.mode == 'tracks':
+                # кнопку «Назад» опускаем вниз, под каруселью треков
+                y = Window.height * 0.14
                 x = cx - tw * 0.5
             elif self.mode in ('offset', 'scale'):
                 # «Сброс» — под квадратными неоновыми кнопками,
@@ -598,6 +604,8 @@ class MenuWidget(FloatLayout):
         self.status = self._track_status()
         self._sel = -1
         self.rebuild()
+        if getattr(self, '_track_carousel', None) is not None:
+            self._track_carousel.refresh_stats()
 
     def _open_effects(self):
         """Открыть корневой экран выбора категории эффектов."""
@@ -1051,6 +1059,22 @@ class MenuWidget(FloatLayout):
         if not self.active:
             return False
         try:
+            if self.mode == 'tracks' and self._track_carousel is not None:
+                if key == KEY_UP:
+                    self._track_carousel.step_track(-1)
+                    return True
+                if key == KEY_DOWN:
+                    self._track_carousel.step_track(+1)
+                    return True
+                if key == KEY_LEFT:
+                    self._track_carousel.step_diff(-1)
+                    return True
+                if key == KEY_RIGHT:
+                    self._track_carousel.step_diff(+1)
+                    return True
+                if key in KEY_ENTER or key == 32:
+                    self._track_carousel.play_selected()
+                    return True
             if key == KEY_UP:
                 if self._sel < 0:
                     self._sel = 0
@@ -1093,6 +1117,9 @@ class MenuWidget(FloatLayout):
         # 0.30 с после любого activate() / back()
         if time.monotonic() < self._touch_lock_until:
             return True
+        if self.mode == 'tracks' and getattr(self, '_track_carousel', None) is not None:
+            if self._track_carousel.on_touch_down(touch):
+                return True
         # стандартные виджеты Kivy (Slider, Switch) получают касание первыми
         if super().on_touch_down(touch):
             return True

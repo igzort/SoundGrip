@@ -249,6 +249,8 @@ class GameHudMixin:
         """Запустить последовательность финиша (чёрная дыра + панель со счётом)."""
         if self.state in ('finishing', 'ended'):
             return
+        if hasattr(self, '_record_run_stats'):
+            self._record_run_stats(completed=True)
         self.state = 'finishing'
         self._finish_t = 0.0
         self._stop_sound()

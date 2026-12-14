@@ -16,6 +16,9 @@ env/
 crash_log/
 def update preview/
 
+# Личные настройки пользователя (не коммитить)
+settings.json
+
 # Бэкапы кода, которые не нужны в финальной сборке
 *_backup.py
 *_test.py

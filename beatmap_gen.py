@@ -40,7 +40,7 @@ MAPS_DIR = os.path.join(BASE_DIR, 'beatmaps')
 
 HUE_KICK = 0.55    # циан — звёздный взрыв (генезис-стайл)
 HUE_SNARE = 0.12   # янтарный — мощный разрез
-MIN_GAP = 0.16     # минимальная плотность нот, с
+MIN_GAP = 0.12     # минимальная плотность нот, с
 DUP_WINDOW = 0.03  # onset рядом с kick/snare — дубликат, с
 
 

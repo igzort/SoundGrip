@@ -20,6 +20,8 @@ from game_ui import PauseMenu
 
 import tracks as tracklib
 
+from progress_store import DIFF_CONFIG
+
 
 class GameAudioPauseMixin:
     """Аудио- и пауза-логика игрового виджета GameWidget."""
@@ -57,6 +59,10 @@ class GameAudioPauseMixin:
             # СѓСЃС‚Р°РЅРѕРІР»РµРЅ, SoundLoader.load() РІРµСЂРЅС‘С‚ SoundFFPy РґР»СЏ РїРѕРґРґРµСЂР¶РёРІР°РµРјС‹С…
             # С„РѕСЂРјР°С‚РѕРІ. SDL2 РЅРµ РїРѕРґРґРµСЂР¶РёРІР°РµС‚ seek РґР»СЏ mp3.
             self._seek_supported = type(self._sound).__name__ == 'SoundFFPy'
+            try:
+                self._sound.volume = float(getattr(self, 'volume', 0.8))
+            except Exception:
+                pass
             try:
                 self.real_duration = float(self._sound.length)
             except Exception:                       # noqa: BLE001
@@ -228,6 +234,19 @@ class GameAudioPauseMixin:
 
             except Exception as e:
                 print('[ERROR] РћС€РёР±РєР° РїР°СЂСЃРёРЅРіР° РЅРѕС‚С‹: %s' % e)
+        # Отфильтровать сетку нот по минимальному интервалу (зависит от сложности),
+        # чтобы один JSON-файл работал на лёгкой / средней / максимальной сложности.
+        min_gap = DIFF_CONFIG.get(
+            getattr(self, 'difficulty', 'easy'), DIFF_CONFIG['easy']
+        )['min_gap']
+        _filtered_notes = []
+        _last_t = -1e9
+        for _note in self.level_notes:
+            _t = float(_note.get('t', 0.0))
+            if _t - _last_t >= min_gap:
+                _filtered_notes.append(_note)
+                _last_t = _t
+        self.level_notes = _filtered_notes
         # Apply audio offset compensation (0.05s for Kivy Android buffer)
         self._audio_offset = DEFAULT_AUDIO_OFFSET  # 0.05s underrun compensation
         # --- Р”РРќРђРњРР§Р•РЎРљРР™ BPM РёР· РјРµС‚Р°РґР°РЅРЅС‹С… РєР°СЂС‚С‹ ---------------------------
@@ -372,6 +391,11 @@ class GameAudioPauseMixin:
         self._perf_start = time.perf_counter()
         self.start_timestamp = self._perf_start
         self._paused_pos = 0.0
+        if self._sound is not None:
+            try:
+                self._sound.volume = float(getattr(self, 'volume', 0.8))
+            except Exception:
+                pass
         if self._sound is not None:
             try:
                 self._sound.play()

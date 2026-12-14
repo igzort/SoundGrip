@@ -43,6 +43,8 @@ from android_audio import _AndroidMediaPlayerSound
 
 
 from constants import *
+
+from stream_spawner import StreamSpawner, STREAM_STAR_RGB
 from constants import _sc
 
 from entities import (_sstep, pick_figure, roll_cube_grid, figure_rgb,
@@ -185,7 +187,7 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
     """РРіСЂРѕРІРѕРµ РїРѕР»Рµ: РєРёРє-РЅРѕС‚С‹ РёР· JSON, С‚Р°Рї, СЃС„РµСЂС‹ Genesis, HUD."""
 
     def __init__(self, map_name=None, track=None, volume=0.8,
-                 on_menu=None, **kwargs):
+                 on_menu=None, progress=None, **kwargs):
         super().__init__(**kwargs)
 
         # --- С‚Рѕ, С‡РµРј СѓРїСЂР°РІР»СЏРµС‚ РїСЂРёР»РѕР¶РµРЅРёРµ (РјРµРЅСЋ) ---
@@ -195,6 +197,15 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         self._pause_menu = None     # РІРёРґР¶РµС‚ РѕРєРЅР° РїР°СѓР·С‹ (СЃРѕР·РґР°С‘С‚СЃСЏ Р»РµРЅРёРІРѕ)
         self.volume = max(0.0, min(1.0, float(volume)))
 
+        self.progress = progress
+        if self.progress is None:
+            from kivy.app import App
+            from progress_store import ProgressStore
+            app = App.get_running_app()
+            self.progress = getattr(app, 'progress', None) or ProgressStore()
+        self.difficulty = self.progress.get_difficulty() if self.progress else 'easy'
+        self._attempt_recorded = False
+
         # --- С‚СЂРµРє: РєР°СЂС‚Р° РЅРѕС‚ + Р·РІСѓРє (Р°СѓРґРёРѕ-С‡Р°СЃС‹ = get_pos) ---
         self.track = None
         self.map_data = {}
@@ -203,6 +214,8 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         self.map_name = map_name or ''
         self.track_title = ''
         self._map_notes = []
+        self._stream_spawner = StreamSpawner()
+        self._stream_active = False     # активна ли сейчас фаза потоковых рядов
         self._idx = 0                   # СѓРєР°Р·Р°С‚РµР»СЊ СЃРїР°РІРЅР° РїРѕ JSON
         # --- Р¶РµСЃС‚РєР°СЏ С‚Р°Р№Рј-СЃРµС‚РєР° (tick-based) --------------------------------
         self.bpm = 162.35
@@ -235,6 +248,7 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         self._best_combo = 0
         self._last_cut_rgb = PERFECT_RGB  # С†РІРµС‚ РїРѕСЃР»РµРґРЅРµР№ СЃР±РёС‚РѕР№ С„РёРіСѓСЂС‹
         self.last_perfect_color = PERFECT_RGB  # RGBA-С†РІРµС‚ РЅР°РґРїРёСЃРё PERFECT!
+        self._nhit = 0                  # Счётчик успешных средов (срезов)
         self._nmiss = 0                 # РїСЂРѕРїСѓС‰РµРЅРЅС‹С… С„РёРіСѓСЂ Р·Р° С‚СЂРµРє
         self.hp = 100.0                 # Текущее ХП (энергощит), 0..max_hp
         self.max_hp = 100.0             # Максимальное ХП
@@ -349,6 +363,7 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         if not self.active:
             return False
         if self.state in ('ready', 'paused') and key == 32:
+            self._attempt_recorded = False
             self.start_track()
             return True
         if key == 27:
@@ -357,6 +372,8 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
             if self.state in ('playing', 'paused'):
                 self.toggle_pause()     # Esc: РїР°СѓР·Р° <-> РїСЂРѕРґРѕР»Р¶РµРЅРёРµ (+ РјРµРЅСЋ)
             elif self.on_menu is not None:
+                self._stream_spawner.reset()
+                self._stream_active = False
                 self.on_menu()          # РёР· РіРѕС‚РѕРІРЅРѕСЃС‚Рё -- РЅР°Р·Р°Рґ РІ РјРµРЅСЋ
             return True
         if key == 91:
@@ -386,6 +403,38 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
             self._cur_now = target_t
             # РїРѕРґРЅРёРјР°РµРј note_pointer Р·Р° СѓР¶Рµ РїСЂРѕС€РµРґС€РёРµ СЃРѕР±С‹С‚РёСЏ, С‡С‚РѕР±С‹ РѕРЅРё
             # РЅРµ СЃРїР°РІРЅРёР»РёСЃСЊ РїР°С‡РєРѕР№ РїРѕСЃР»Рµ РїРµСЂРµРјРѕС‚РєРё
+            target_tick = target_t / self.tick_duration
+            while (self.note_pointer < len(self.level_notes)
+                   and (self.level_notes[self.note_pointer]['tick']
+                        - self.ahead_ticks) <= target_tick):
+                self.note_pointer += 1
+            self._idx = self.note_pointer
+            return True
+        elif key == 103 and self.state == 'playing' and not self.is_paused:
+            # РєР»Р°РІРёС€Р° G -- РїРµСЂРµРјРѕС‚РєР° РЅР° 30 СЃРµРєСѓРЅРґ РґРѕ РєРѕРЅС†Р° С‚СЂРµРєР°.
+            duration = float(getattr(self, 'track_duration', 0.0) or 0.0)
+            if duration > 0.0:
+                target_t = min(30.0, max(0.0, duration - 1.0))
+            else:
+                target_t = 30.0
+            if self._sound is not None and hasattr(self._sound, 'seek'):
+                try:
+                    self._sound.seek(target_t)
+                except Exception:           # noqa: BLE001 -- seek РЅРµ РїРѕРґРґРµСЂР¶РёРІР°РµС‚СЃСЏ
+                    pass
+            # Очистка активных сфер на экране, чтобы при прыжке на 0:30 не оставались старые шары
+            for n in list(self._active):
+                self._remove(n)
+            self._active = []
+            self._stream_spawner.reset()
+            self._stream_active = False
+            # РїРѕРґРЅРёРјР°РµРј note_pointer Р·Р° СѓР¶Рµ РїСЂРѕС€РµРґС€РёРµ СЃРѕР±С‹С‚РёСЏ, С‡С‚РѕР±С‹ РѕРЅРё
+            # РЅРµ СЃРїР°РІРЅРёР»РёСЃСЊ РїР°С‡РєРѕР№ РїРѕСЃР»Рµ РїРµСЂРµРјРѕС‚РєРё
+            if target_t < (self._cur_now or 0.0):
+                self.note_pointer = 0
+            self._paused_pos = target_t
+            self.start_timestamp = time.perf_counter()
+            self._cur_now = target_t
             target_tick = target_t / self.tick_duration
             while (self.note_pointer < len(self.level_notes)
                    and (self.level_notes[self.note_pointer]['tick']
@@ -755,6 +804,15 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
             self._active.append(s)
             self.add_widget(s)
 
+    def _spawn_stream_sphere(self, path_fn, hit_time, rise, max_life, rgb):
+        """Создаёт белую звезду-потокок по готовой траектории Bezier."""
+        s = FlySphere(0.0, 0.0, 0.0, rise, hit_time, 'onset',
+                      screen_w=self.width, screen_h=self.height,
+                      figure='star', rgb=rgb,
+                      path_fn=path_fn, max_life=max_life)
+        self._active.append(s)
+        self.add_widget(s)
+
     # --- СЂР°Р·СЂРµР·С‹: РўРђРџ РїРѕ СЃС„РµСЂРµ РёР»Рё РЎР’РђР™Рџ РјС‹С€РєРѕР№ С‡РµСЂРµР· РЅРµС‘ ---------------------
     def _try_tap(self, cx, cy):
         """РўР°Рї РїРѕ СЃС„РµСЂРµ = СЂР°Р·СЂРµР· (РґР»СЏ С‚РµС…, РєС‚Рѕ РЅРµ СЃРІР°Р№РїР°РµС‚).
@@ -840,6 +898,7 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
                 return
             # СЃР»РµРґ Р»РµР·РІРёСЏ: СЃРµРіРјРµРЅС‚ РґРІРёР¶РµРЅРёСЏ РјС‹С€Рё, Р¶РёРІС‘С‚ TRAIL_LIFE (0.2 СЃ)
             self.fx.add_trail(last[0], last[1], mx, my, life=TRAIL_LIFE,
+                              orange_stream=(self._stream_active and self._buff_t <= 0.0),
                               tip=self._trail_tip())
         else:
             last = prev
@@ -892,6 +951,7 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         power = (1.0 if dt <= HIT_WIN_300
                  else (0.8 if dt <= HIT_WIN_100 else 0.6))
         self._combo += 1
+        self._nhit += 1
         self._best_combo = max(self._best_combo, self._combo)
         col = _sphere_rgb(sphere)   # С†РІРµС‚ СЌС„С„РµРєС‚Р° = С†РІРµС‚ СЂР°Р·СЂСѓР±Р»РµРЅРЅРѕР№ Р·РІРµР·РґС‹
         self._last_cut_rgb = tuple(col)      # С†РІРµС‚ РїРѕСЃР»РµРґРЅРµР№ СЃР±РёС‚РѕР№ С„РёРіСѓСЂС‹
@@ -1184,6 +1244,7 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         if getattr(touch, 'button', None) not in (None, 'left', 'touch'):
             return False
         if self.state in ('ready', 'paused'):
+            self._attempt_recorded = False
             self.start_track()
             return True
         if self.state == 'ended':
@@ -1221,6 +1282,10 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
 
     def reset(self):
         """Р—Р°РЅРѕРІРѕ: СЃС‡С‘С‚/РєРѕРјР±Рѕ/СѓРєР°Р·Р°С‚РµР»СЊ/РЅРѕС‚С‹ СЃ РЅСѓР»СЏ."""
+        # Записать статистику попытки перед рестартом, в т.ч. при «Повторить»
+        # из паузы/экрана поражения, если трек уже Started (_cur_now > 1.0).
+        if max(float(getattr(self, 'game_time', None) or 0.0), float(getattr(self, '_cur_now', None) or 0.0)) > 0.5:
+            self._record_run_stats(completed=False)
         self._close_all_menus()
         gom = getattr(self, '_game_over_menu', None)
         if gom is not None and gom.parent is not None:
@@ -1233,6 +1298,8 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
             self._remove(n)
         self._active = []
         self._flow_dir = FlowDirector(timeline=self.level_timeline)  # сброс серий паттернов спавна
+        self._stream_spawner.reset()
+        self._stream_active = False
         self._last_note_t = None
         self._timeline_checked = False
         self._touches.clear()           # РјСѓР»СЊС‚РёС‚Р°С‡: СЃР±СЂРѕСЃРёС‚СЊ РІСЃРµ РїР°Р»СЊС†С‹
@@ -1242,6 +1309,8 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         self._combo = 0
         self._best_combo = 0
         self._nmiss = 0
+        self._nhit = 0
+        self._attempt_recorded = False
         self.hp = 100.0
         self.max_hp = 100.0
         self._hp_regen_pts = 0          # Очки за срезы, накопленные для регена щита (+20.0 HP за 50 очков)
@@ -1276,6 +1345,7 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
 
     def _death_delayed(self, _dt=0):
         """После смерти: 0.5 с автоповтор или меню поражения."""
+        self._record_run_stats(completed=False)
         if getattr(self, 'auto_retry', False):
             self._auto_restart_attempt()
         else:
@@ -1284,7 +1354,45 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
     def _auto_restart_attempt(self, _dt=0):
         """Счётчик попыток + мгновенный рестарт с 0.0 с."""
         self._attempt = getattr(self, '_attempt', 0) + 1
+        self._attempt_recorded = False
         self.reset()
+
+    def _record_run_stats(self, completed=False):
+        """Записать статистику одной попытки в ProgressStore (один раз за запуск)."""
+        if self.progress is None:
+            from kivy.app import App
+            from progress_store import ProgressStore
+            app = App.get_running_app()
+            self.progress = getattr(app, 'progress', None) or ProgressStore()
+        track_key = (self.map_name or (self.track.map_name if getattr(self, 'track', None) else '')).strip().lower().replace('-', '_')
+        if not track_key and getattr(self, 'track', None):
+            track_key = (getattr(self.track, 'title', '') or '').strip().lower().replace('-', '_')
+        if not track_key:
+            print('[Progress] SKIPPED:', self._attempt_recorded, self.map_name, self.track)
+            return
+        if self._attempt_recorded or self.progress is None:
+            return
+        self._attempt_recorded = True
+        cur_t = max(float(getattr(self, 'game_time', None) or 0.0), float(getattr(self, '_cur_now', None) or 0.0))
+        progress_pct = 100 if completed else min(
+            99, int(round(100.0 * cur_t / max(1.0, float(getattr(self, 'track_duration', 1.0) or 1.0)))))
+        total_notes = len(getattr(self, 'level_notes', None) or [])
+        denom = max(1, total_notes, int(getattr(self, '_nhit', 0)) + int(getattr(self, '_nmiss', 0)))
+        quality_pct = int(round(100.0 * int(getattr(self, '_nhit', 0)) / denom))
+        run_score = int(getattr(self, '_score', 0) or 0)
+        self.progress.record_attempt(
+            track_key, self.difficulty,
+            progress_pct, quality_pct,
+            run_score, completed)
+        print('[Progress] SAVED:', track_key, self.difficulty, progress_pct, quality_pct, run_score, 'to', self.progress.path)
+
+    def _pause_to_main_menu(self):
+        """Выход в главное меню из паузы с записью прерванной попытки."""
+        if max(float(getattr(self, 'game_time', None) or 0.0), float(getattr(self, '_cur_now', None) or 0.0)) > 0.5:
+            self._record_run_stats(completed=False)
+        self.hide_pause_menu()
+        self.is_paused = False
+        super()._pause_to_main_menu()
 
     # --- РіР»Р°РІРЅС‹Р№ С†РёРєР» --------------------------------------------------------
     def update(self, dt):
@@ -1456,7 +1564,9 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
                 if prev != curr:
                     # СЃР»РµРґ Р»РµР·РІРёСЏ РїР°Р»СЊС†Р° вЂ” РѕРґРёРЅ СЂР°Р· Р·Р° РєР°РґСЂ
                     self.fx.add_trail(prev[0], prev[1], curr[0], curr[1],
-                                      life=TRAIL_LIFE, tip=self._trail_tip())
+                                      life=TRAIL_LIFE,
+                                      orange_stream=(self._stream_active and self._buff_t <= 0.0),
+                                      tip=self._trail_tip())
                     blade_segs.append((prev, curr))
                     td['prev'] = curr  # Р·Р°С‰С‘Р»РєРЅСѓС‚СЊ prev РґР»СЏ СЃР»РµРґСѓСЋС‰РµРіРѕ РєР°РґСЂР°
                 else:
@@ -1498,6 +1608,7 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
                 # СЃР»РµРґ РјС‹С€Рё вЂ” РѕРґРёРЅ СЂР°Р· Р·Р° РєР°РґСЂ
                 self.fx.add_trail(mouse_a[0], mouse_a[1],
                                   mouse_b[0], mouse_b[1], life=TRAIL_LIFE,
+                                  orange_stream=(self._stream_active and self._buff_t <= 0.0),
                                   tip=self._trail_tip())
                 blade_segs.append((mouse_a, mouse_b))
             # РџР»Р°Р·РјРµРЅРЅС‹Р№ С„Р°РєРµР» РЅР° РџРљ вЂ” РіРѕСЂРёС‚ РІСЃРµРіРґР° РїРѕРґ РєРѕРЅС‡РёРєРѕРј РєСѓСЂСЃРѕСЂР°
@@ -1579,11 +1690,16 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
             # РўРРљ-Р‘РђР—РРЎРќР«Р™ РЎРџРђР’Рќ: РЅРѕС‚Р° СЂРѕР¶РґР°РµС‚СЃСЏ РєРѕРіРґР° hit_tick - ahead_ticks <= current_tick
             if self.state != 'playing':
                 continue  # коллапс/конец игры — спавн новых нот остановлен
+            stream_active = self._stream_spawner.update(t1, self.width, self.height, self.map_name,
+                                                        self.track_title, self._spawn_stream_sphere)
+            self._stream_active = stream_active
             while (self.note_pointer < len(self.level_notes)
                    and (self.level_notes[self.note_pointer]["tick"] - self.ahead_ticks) <= current_game_tick):
                 note_data = self.level_notes[self.note_pointer]
                 self.note_pointer += 1
                 self._idx = self.note_pointer  # СЃРёРЅС…СЂРѕРЅРёР·РёСЂСѓРµРј СЃРѕ СЃС‚Р°СЂС‹Рј СѓРєР°Р·Р°С‚РµР»РµРј РґР»СЏ _spawn_one
+                if stream_active:
+                    continue                       # Потоковые ряды — обычные ноты не спавним
                 if random.random() > self._density(self._progress(note_data['t'])):
                     continue                       # СЂР°Р·РіРѕРЅ: РІ РЅР°С‡Р°Р»Рµ С€Р°СЂРѕРІ РјРµРЅСЊС€Рµ
                 exact_hit_time = note_data["tick"] * self.tick_duration
@@ -1659,12 +1775,14 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
             all_notes_spawned = self.note_pointer >= len(self.level_notes)
             screen_clear = not self._active
             if all_notes_spawned and screen_clear:
+                self._record_run_stats(completed=True)
                 self._start_finish_sequence()   # С„РёРЅРёС€РЅР°СЏ Р°РЅРёРјР°С†РёСЏ, Р·Р°С‚РµРј СЌРєСЂР°РЅ СЃС‡С‘С‚Р°
 
         if self.state == 'effects':
             self._effects_autoslice(now)     # РїСЂРµРІСЊСЋ: С„РёРіСѓСЂС‹ С‚Р°СЋС‚ СЃР°РјРё
 
         self._update_hud()
+        self._stream_spawner.draw_rings(self.canvas, now)
 
 from app import RhythmSlasherApp
 
