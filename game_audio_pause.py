@@ -7,7 +7,7 @@ import time
 
 from kivy.app import App
 from kivy.clock import Clock
-from kivy.core.audio import SoundLoader
+
 from kivy.core.window import Window
 from kivy.utils import platform
 
@@ -53,7 +53,12 @@ class GameAudioPauseMixin:
                 print('[SoundGrip] AndroidMediaPlayer РЅРµРґРѕСЃС‚СѓРїРµРЅ (%s), fallback РЅР° SoundLoader' % e)
                 self._sound = None
 
-        self._sound = SoundLoader.load(path) if path else None
+        if platform != 'android':
+            from audio_engine import load_pc_sound
+            self._sound = load_pc_sound(path, channel_idx=1) if path else None
+        else:
+            from kivy.core.audio import SoundLoader
+            self._sound = SoundLoader.load(path) if path else None
         if self._sound is not None:
             # fffpyplayer СЂРµРіРёСЃС‚СЂРёСЂСѓРµС‚СЃСЏ РІ SoundLoader, РїРѕСЌС‚РѕРјСѓ РµСЃР»Рё РѕРЅ
             # СѓСЃС‚Р°РЅРѕРІР»РµРЅ, SoundLoader.load() РІРµСЂРЅС‘С‚ SoundFFPy РґР»СЏ РїРѕРґРґРµСЂР¶РёРІР°РµРјС‹С…
@@ -117,7 +122,11 @@ class GameAudioPauseMixin:
             return False
         try:
             if self._sound is None:
-                self._sound = SoundLoader.load(self._song_path)
+                if platform != 'android':
+                    from audio_engine import load_pc_sound
+                    self._sound = load_pc_sound(self._song_path, channel_idx=1)
+                else:
+                    self._sound = SoundLoader.load(self._song_path)
             if self._sound is not None:
                 self.set_volume(self.volume)
                 if hasattr(self._sound, 'pause'):

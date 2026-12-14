@@ -10,7 +10,7 @@ DIFF_ORDER = ('easy', 'medium', 'hard')
 DIFF_CONFIG = {
     'easy':   {'label': 'Лёгкая',       'min_gap': 0.28},
     'medium': {'label': 'Средняя',      'min_gap': 0.20},
-    'hard':   {'label': 'Максимальная', 'min_gap': 0.12},
+    'hard':   {'label': 'Сложная', 'min_gap': 0.12},
 }
 
 SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'settings.json')

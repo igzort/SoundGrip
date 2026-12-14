@@ -21,6 +21,16 @@ from progress_store import DIFF_ORDER, DIFF_CONFIG
 
 COL_BG = (0.04, 0.08, 0.14, 0.88)
 COL_BORDER = (0.15, 0.85, 1.0, 0.85)
+DIFF_BORDER_COLORS = {
+    'easy':   (0.15, 0.85, 1.00, 0.85),  # голубой
+    'medium': (1.00, 0.85, 0.15, 0.90),  # жёлтый
+    'hard':   (1.00, 0.22, 0.25, 0.90),  # красный
+}
+DIFF_BG_COLORS = {
+    'easy':   (0.04, 0.08, 0.14, 0.88),  # тёмно-голубой
+    'medium': (0.14, 0.11, 0.03, 0.88),  # тёмно-жёлтый
+    'hard':   (0.15, 0.04, 0.05, 0.88),  # тёмно-красный
+}
 COL_TEXT = (1.0, 1.0, 1.0, 1.0)
 COL_TEXT_MUTED = (0.72, 0.82, 0.92, 1.0)
 COL_LOCK_OPEN = (0.5, 1.0, 0.7, 1.0)   # мягкий зелёный — открыто
@@ -81,6 +91,7 @@ class TrackCarouselView(FloatLayout):
         self.inner_box = None
         self.card_bg_rect = None
         self.card_border_line = None
+        self.card_border_color = None
         self._build_layout()
         self.refresh_card()
         self._update_arrows_visibility()
@@ -108,9 +119,9 @@ class TrackCarouselView(FloatLayout):
         # Фон и рамка карточки — в локальных координатах карточки;
         # обновляются при изменении размера через bind(size=...)
         with self.card.canvas.before:
-            Color(*COL_BG)
+            self.card_bg_color = Color(*COL_BG)
             self.card_bg_rect = Rectangle(pos=(0, 0), size=self.card.size)
-            Color(*COL_BORDER)
+            self.card_border_color = Color(*COL_BORDER)
             self.card_border_line = Line(
                 rectangle=(0, 0, self.card.width, self.card.height), width=1.4
             )
@@ -354,6 +365,12 @@ class TrackCarouselView(FloatLayout):
 
     def _refresh_card_graphics(self, *_):
         self.card_bg_rect.size = self.card.size
+        bg_color = DIFF_BG_COLORS.get(self.diff, DIFF_BG_COLORS['easy'])
+        if self.card_bg_color is not None:
+            self.card_bg_color.rgba = bg_color
+        border_color = DIFF_BORDER_COLORS.get(self.diff, DIFF_BORDER_COLORS['easy'])
+        if self.card_border_color is not None:
+            self.card_border_color.rgba = border_color
         self.card_border_line.rectangle = (
             0, 0, self.card.width, self.card.height
         )
@@ -401,6 +418,9 @@ class TrackCarouselView(FloatLayout):
             self.lbl_lock.color = COL_LOCK_CLOSED
         # Статистика, статус ОТКРЫТО/ЗАКРЫТО и кнопка ИГРАТЬ
         self.refresh_stats()
+        # Перерисовать неоновую рамку карточки, чтобы цвет менялся
+        # мгновенно при переключении сложности или трека ('<', '>').
+        self._refresh_card_graphics()
 
     def refresh_stats(self):
         """Перечитать статистику текущего трека и сложности и обновить надписи.

@@ -1,5 +1,9 @@
 import os
-from kivy.core.audio import SoundLoader
+try:
+    from audio_engine import ensure_mixer
+    ensure_mixer()
+except Exception as _ae:
+    print('[AudioEngine] early init warn:', _ae)
 # -*- coding: utf-8 -*-
 """SoundGrip -- Fruit Ninja-РІР°Р№Р±: СЃС„РµСЂС‹-РЅРѕС‚С‹ РІ С‚Р°РєС‚ РјСѓР·С‹РєРё.
 
@@ -68,7 +72,6 @@ Config.set('input', 'mouse', 'mouse,multitouch_on_demand')
 from kivy.app import App
 from kivy.animation import Animation
 from kivy.clock import Clock
-from kivy.core.audio import SoundLoader
 from kivy.core.window import Window
 
 import wave
@@ -1003,6 +1006,11 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         _snd = None
         for _p in _snd_paths:
             if os.path.exists(_p):
+                if platform != 'android':
+                    from audio_engine import play_sfx_pc
+                    play_sfx_pc(_p, getattr(self, 'volume', 1.0))
+                    break
+                from kivy.core.audio import SoundLoader
                 _snd = SoundLoader.load(_p)
                 if _snd is not None:
                     break
@@ -1646,6 +1654,11 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
             _lsnd = None
             for _p in _lpaths:
                 if os.path.exists(_p):
+                    if platform != 'android':
+                        from audio_engine import play_sfx_pc
+                        play_sfx_pc(_p, getattr(self, 'volume', 1.0))
+                        break
+                    from kivy.core.audio import SoundLoader
                     _lsnd = SoundLoader.load(_p)
                     if _lsnd is not None:
                         break

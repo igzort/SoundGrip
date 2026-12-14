@@ -15,7 +15,7 @@ from kivy.core.text import Label as CoreLabel
 from kivy.graphics import Color, Rectangle, Line, Ellipse
 from kivy.clock import Clock
 from kivy.animation import Animation
-from kivy.core.audio import SoundLoader
+
 from kivy.properties import NumericProperty
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.widget import Widget
@@ -49,10 +49,11 @@ _CLICK_SOUND = None  # кэш синтезированного звука щел
 
 
 def _get_click_sound():
-    """Сгенерировать один раз и вернуть короткий приятный UI-щелчок.
+    """Сгенерировать один раз и вернуть путь к .wav щелчка (ПК) или SoundLoader-объект (Android).
 
     25 мс, мягкий синус 950 Гц с быстрым экспоненциальным затуханием.
-    Загружается через SoundLoader; повторные вызовы возвращают кэш.
+    На ПК не загружается через Kivy SoundLoader (ffpyplayer/SDL2);
+    повторные вызовы возвращают кэш.
     """
     global _CLICK_SOUND
     if _CLICK_SOUND is not None:
@@ -76,7 +77,13 @@ def _get_click_sound():
             wf.setsampwidth(2)
             wf.setframerate(sample_rate)
             wf.writeframes(b''.join(frames))
-        _CLICK_SOUND = SoundLoader.load(path)
+        if platform != 'android':
+            # ПК — путь отдаётся в play_sfx_pc (audio_engine), без SoundLoader.
+            _CLICK_SOUND = path
+        else:
+            # Android — ленивый импорт SoundLoader только внутри Android-ветки.
+            from kivy.core.audio import SoundLoader
+            _CLICK_SOUND = SoundLoader.load(path)
         try:
             os.remove(path)
         except Exception:
@@ -92,11 +99,12 @@ def _click_play(volume):
     if snd is None:
         return
     try:
-        snd.volume = max(0.0, min(1.0, float(volume)))
-    except Exception:
-        pass
-    try:
-        snd.play()
+        if platform != 'android':
+            from audio_engine import play_sfx_pc
+            play_sfx_pc(snd, volume=max(0.0, min(1.0, float(volume))))
+        else:
+            snd.volume = max(0.0, min(1.0, float(volume)))
+            snd.play()
     except Exception:
         pass
 

@@ -27,6 +27,7 @@ import beatmap_gen
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MAPS_DIR = os.path.join(BASE_DIR, 'beatmaps')
+SONGS_DIR = os.path.join(BASE_DIR, 'songs')
 
 AUDIO_EXT = ('.mp3', '.wav', '.ogg', '.flac', '.m4a')
 SKIP_PREFIX = '_'
@@ -92,20 +93,30 @@ def has_ffmpeg():
 def list_tracks(base_dir=BASE_DIR, maps_dir=MAPS_DIR):
     """Все аудио в папке игры (кроме служебных) -> список Track."""
     out = []
-    try:
-        names = sorted(os.listdir(base_dir))
-    except OSError:
-        return out
-    for name in names:
-        if name.startswith(SKIP_PREFIX):
+    seen = set()
+    scan_dirs = []
+    if os.path.isdir(SONGS_DIR):
+        scan_dirs.append(SONGS_DIR)
+    scan_dirs.append(base_dir)
+    for scan_dir in scan_dirs:
+        try:
+            names = sorted(os.listdir(scan_dir))
+        except OSError:
             continue
-        if not name.lower().endswith(AUDIO_EXT):
-            continue
-        stem = os.path.splitext(name)[0].lower()
-        if stem in ('lose', 'neutronexp'):
-            continue
-        path = os.path.join(base_dir, name)
-        if os.path.isfile(path):
+        for name in names:
+            if name.startswith(SKIP_PREFIX):
+                continue
+            if not name.lower().endswith(AUDIO_EXT):
+                continue
+            stem = os.path.splitext(name)[0].lower()
+            if stem in ('lose', 'neutronexp'):
+                continue
+            path = os.path.join(scan_dir, name)
+            if not os.path.isfile(path):
+                continue
+            if path in seen:
+                continue
+            seen.add(path)
             out.append(Track(path, maps_dir))
     out.sort(key=lambda t: t.title.lower())
     return out

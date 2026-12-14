@@ -11,7 +11,7 @@ import time
 
 from kivy.app import App
 from kivy.clock import Clock
-from kivy.core.audio import SoundLoader
+
 from kivy.core.window import Window
 from kivy.uix.floatlayout import FloatLayout
 
@@ -282,13 +282,14 @@ class RhythmSlasherApp(App):
             self.game.spawn_mode = mode
 
     def set_difficulty(self, diff):
-        """Сохранить сложность, обновить GameWidget и перезагрузить сетку нот трека."""
+        """Сохранить сложность и передать её в GameWidget.
+
+        Трек здесь не загружается — он подгрузится один раз при нажатии
+        кнопки «ИГРАТЬ», чтобы не сбивать музыку меню и не вешать окно.
+        """
         self.progress.set_difficulty(diff)
         if getattr(self, 'game', None) is not None:
             self.game.difficulty = diff
-            track = getattr(self, 'track', None)
-            if track is not None:
-                self.game.load_track(track)
 
     def _on_scale_mode(self, entering):
         """РџРѕРєР°Р·С‹РІР°РµС‚/СЃРєСЂС‹РІР°РµС‚ РґРµРјРѕ-СЃС„РµСЂСѓ-Р·РІРµР·РґСѓ РІ РїСЂР°РІРѕР№ С‡Р°СЃС‚Рё СЌРєСЂР°РЅР°
@@ -310,27 +311,53 @@ class RhythmSlasherApp(App):
 
     # --- РјСѓР·С‹РєР° РјРµРЅСЋ (РіР»Р°РІРЅРѕРµ РјРµРЅСЋ + РїР°СѓР·Р°), Р·Р°С†РёРєР»РµРЅРЅР°СЏ -----------------------
     def _play_menu_music(self):
-        """Р—Р°РїСѓСЃС‚РёС‚СЊ С‚СЂРµРє РјРµРЅСЋ РїРѕ РєСЂСѓРіСѓ С‡РµСЂРµР· Kivy Sound (СЃРёРЅРіР»С‚РѕРЅ).
+        """Р—Р°РїСѓС‚РёС‚СЊ С‚СЂРµРє РјРµРЅСЋ РїРѕ РєСЂСѓРіСѓ.
 
-        Р—Р°С‰РёС‚Р° РѕС‚ РјРЅРѕРіРѕРєСЂР°С‚РЅРѕРіРѕ РІС‹Р·РѕРІР° вЂ” РєСѓР»РґР°СѓРЅ 0.5 СЃ С‡РµСЂРµР· time.monotonic().
-        Р—Р°С†РёРєР»РёРІР°РЅРёРµ С‡РµСЂРµР· РїРµСЂРёРѕРґРёС‡РµСЃРєСѓСЋ РїСЂРѕРІРµСЂРєСѓ _check_menu_music_loop,
-        Р±РµР· РЅР°РєРѕРїР»РµРЅРёСЏ Р±РёРЅРґРѕРІ on_stop.
+        На ПК (platform != 'android') трек идёт через pygame.mixer.music
+        (audio_engine.load_pc_sound) — в меню играет только одна дорожка
+        songs/paragonx9-deflection_mini.mp3 без дублей Kivy SoundLoader.
         """
+
         if time.monotonic() < self._menu_music_lock_until:
             return
+
         self._menu_music_lock_until = time.monotonic() + 0.5
 
-        if not os.path.exists(MENU_MUSIC_PATH):
-            print('[MENU] С‚СЂРµРє РјРµРЅСЋ РЅРµ РЅР°Р№РґРµРЅ: %s' % MENU_MUSIC_PATH)
+        menu_song = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'songs', 'paragonx9-deflection_mini.mp3')
+        menu_music_path = menu_song
+        if not os.path.exists(menu_music_path):
+            print('[MENU] С‚СЂРµРє РјРµРЅСЋ РЅРµ РЅР°Р№РґРµРЅ: %s' % menu_music_path)
             return
-        # 1) РЈР¶Рµ РёРіСЂР°РµС‚ вЂ” РЅРµ С‚СЂРѕРіР°РµРј, С‚РѕР»СЊРєРѕ РіСЂРѕРјРєРѕСЃС‚СЊ
+
         if self._menu_sound is not None and self._menu_sound.state == 'play':
             self._menu_sound.volume = self.volume
             return
-        # 2) Р—Р°РіСЂСѓР¶РµРЅ, РЅРѕ РЅРµ РёРіСЂР°РµС‚ вЂ” РЅРµ РєР°С‡Р°РµРј СЃ РґРёСЃРєР° Р·Р°РЅРѕРІРѕ
+
+        if platform != 'android':
+            # Только pygame.mixer.music: одна дорожка, без дублирующего Kivy SoundLoader.
+            try:
+                from audio_engine import load_pc_sound
+                self._menu_sound = load_pc_sound(menu_song, channel_idx=0)
+                if self._menu_sound is None:
+                    print('[MENU] РЅРµ СѓРґР°Р»РѕСЃСЊ Р·Р°РіСЂСѓР·РёС‚СЊ РјСѓР·С‹РєСѓ РјРµРЅСЋ: %s' % MENU_TRACK)
+                    return
+                self._menu_sound.loop = True
+                self._menu_sound.volume = self.volume
+                self._menu_sound.play()
+                self._menu_music_playing = True
+                Clock.unschedule(self._check_menu_music_loop)
+                Clock.schedule_interval(self._check_menu_music_loop, 0.5)
+                print('[MENU] РјСѓР·С‹РєР° РјРµРЅСЋ (Pygame mixer.music): %s' % MENU_TRACK)
+            except Exception as e:  # noqa: BLE001
+                print('[MENU] РЅРµ СѓРґР°Р»РѕСЃСЊ Р·Р°РіСЂСѓР·РёС‚СЊ РјСѓР·С‹РєСѓ РјРµРЅСЋ: %s' % e)
+                self._menu_sound = None
+            return
+
+        # Android — через Kivy SoundLoader (без изменений).
         if self._menu_sound is None:
             try:
-                self._menu_sound = SoundLoader.load(MENU_MUSIC_PATH)
+                from kivy.core.audio import SoundLoader
+                self._menu_sound = SoundLoader.load(menu_music_path)
             except Exception as e:  # noqa: BLE001
                 print('[MENU] РЅРµ СѓРґР°Р»РѕСЃСЊ Р·Р°РіСЂСѓР·РёС‚СЊ РјСѓР·С‹РєСѓ РјРµРЅСЋ: %s' % e)
                 self._menu_sound = None
@@ -346,7 +373,7 @@ class RhythmSlasherApp(App):
             Clock.schedule_interval(self._check_menu_music_loop, 0.5)
             print('[MENU] РјСѓР·С‹РєР° РјРµРЅСЋ (С†РёРєР», Kivy Sound): %s' % MENU_TRACK)
         except Exception as e:  # noqa: BLE001
-            print('[MENU] РЅРµ СѓРґР°Р»РѕСЃСЊ Р·Р°РїСѓСЃС‚РёС‚СЊ РјСѓР·С‹РєСѓ РјРµРЅСЋ: %s' % e)
+            print('[MENU] РЅРµ СѓРґР°Р»РѕСЃСЊ Р·Р°РїСѓС‚РёС‚СЊ РјСѓР·С‹РєСѓ РјРµРЅСЋ: %s' % e)
 
     def _check_menu_music_loop(self, dt):
         """РџРѕРґРґРµСЂР¶Р°С‚СЊ Р·Р°С†РёРєР»РёРІР°РЅРёРµ РјРµРЅСЋ: РµСЃР»Рё С‚СЂРµРє РґРѕР»Р¶РµРЅ РёРіСЂР°С‚СЊ, РЅРѕ РјРѕР»С‡РёС‚ вЂ” РїРµСЂРµР·Р°РїСѓСЃС‚РёС‚СЊ."""
