@@ -123,10 +123,11 @@ class PygameSoundAdapter:
             except Exception:  # noqa: BLE001
                 pass
             return
-        try:
-            self._channel.set_volume(self._volume)
-        except Exception:  # noqa: BLE001
-            pass
+        if self._channel is not None:
+            try:
+                self._channel.set_volume(self._volume)
+            except Exception:  # noqa: BLE001
+                pass
         try:
             self._sound.set_volume(self._volume)
         except Exception:  # noqa: BLE001

@@ -277,6 +277,13 @@ class GameAudioPauseMixin:
         # 2.0 СЃ Рё РґР»РёС‚РµР»СЊРЅРѕСЃС‚Рё РёР· JSON-РєР°СЂС‚С‹.
         map_dur = float(self.map_data.get('duration') or 0.0)
         sound_dur = float(self.real_duration) if self.real_duration and self.real_duration > 0 else 0.0
+        real_dur = sound_dur if sound_dur > 0 else map_dur
+        # Убрать ноты из последних 3.0 с трека, чтобы финиш прошёл без новых сфер
+        if real_dur > 3.0:
+            _note_cut_t = real_dur - 3.0
+            self.level_notes = [
+                n for n in self.level_notes if float(n.get('t', 0.0)) <= _note_cut_t
+            ]
         max_note_t = 0.0
         if self._map_notes:
             try:
@@ -286,7 +293,12 @@ class GameAudioPauseMixin:
         # sound.length РЅР° Android РЅРµ РЅР°РґС‘Р¶РµРЅ: РґРѕРІРµСЂСЏРµРј С‚РѕР»СЊРєРѕ РµСЃР»Рё РЅРµ РєРѕСЂРѕС‡Рµ
         # РІСЂРµРјРµРЅРё РїРѕСЃР»РµРґРЅРµР№ РЅРѕС‚С‹ (РёРЅР°С‡Рµ С‚СЂРµРє СЏРІРЅРѕ РЅРµРґРѕР·Р°РіСЂСѓР¶РµРЅ / Р±РёС‚).
         audio_dur = sound_dur if (sound_dur > 0 and sound_dur >= max_note_t * 0.9) else 0.0
-        self.track_duration = max(audio_dur, max_note_t + 2.0, map_dur)
+        # Длительность трека = реальная длина аудио (без искусственного удлинения
+        # за конец звука); TRACK_DURATION_OVERRIDE применяется в main.py.
+        if real_dur > 0:
+            self.track_duration = real_dur
+        else:
+            self.track_duration = max_note_t + 2.0
         print('[SoundGrip] track_duration=%.1f (sound=%.1f, max_note=%.1f, map=%.1f)'
               % (self.track_duration, sound_dur, max_note_t, map_dur))
         self.hp = 100.0

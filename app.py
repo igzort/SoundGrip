@@ -167,6 +167,30 @@ class RhythmSlasherApp(App):
         if getattr(self.menu, '_track_carousel', None) is not None:
             self.menu._track_carousel.refresh_stats()
 
+    def _finish_to_track_select(self):
+        """Вернуться из игры в меню выбора уровня (menu.mode = 'tracks')."""
+        self.game.exit_effects()
+        self.game.stop_playback()
+        self.game._clear_end()
+        self.game.active = False
+        self._play_menu_music()
+        try:
+            self.game._bar_w.opacity = 0
+            self.game._score_lbl.opacity = 0
+        except Exception:
+            pass
+        if self.game.parent is self.root_w:
+            self.root_w.remove_widget(self.game)
+        if self.menu.parent is None:
+            self.root_w.add_widget(self.menu)
+        self.menu.mode = 'tracks'
+        self.menu.status = self.menu._track_status()
+        self.menu._sel = -1
+        self.menu.rebuild()
+        if getattr(self.menu, '_track_carousel', None) is not None:
+            self.menu._track_carousel.refresh_stats()
+        self.menu.set_volume(self.volume)
+
     def start_game(self, track):
         """РќРѕРІР°СЏ РёРіСЂР° / РІС‹Р±СЂР°РЅРЅС‹Р№ С‚СЂРµРє: РєР°СЂС‚Р° РµСЃС‚СЊ -> РёРіСЂР°РµРј, РЅРµС‚ -> СЃРѕР±РµСЂС‘Рј."""
         if track is None:

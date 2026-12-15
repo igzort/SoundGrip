@@ -2156,6 +2156,7 @@ FINISH_BLACKHOLE_FS = '''$HEADER$
 uniform vec2 u_resolution;      // размер экрана в пикселях
 uniform vec2 u_touch_pos;       // центр эффекта в пикселях (центр экрана)
 uniform float u_effect_timer;   // 0.0 .. 3.0 сек
+uniform float u_min_radius;     // радиус маленькой ЧД в пикселях
 
 varying vec2 v_uv;
 
@@ -2194,21 +2195,24 @@ void main(void) {
     float originalDist = length(p);
     float angle = atan(p.y, p.x);
 
-    // Фазы таймера (Genesis)
-    float t_spawn = smoothstep(0.0, 0.85, u_effect_timer);
+    // Фазы таймера (двухфазный финиш 8.0 с)
+    float min_r = u_min_radius / resY;
+    float t_grow = smoothstep(0.0, 10.0, u_effect_timer);
+    float t_expand = smoothstep(10.0, 10.5, u_effect_timer);
     float t_die = 0.0;
-    float r_event_horizon = 0.40 * t_spawn;
+    float small_r = min_r * t_grow;
+    float r_event_horizon = mix(small_r, 0.40, t_expand);
 
     // Формула гравитационного линзирования и закручивания (Genesis)
-    float lensFactor = 0.02 * t_spawn * (1.0 - t_die) / (originalDist - r_event_horizon + 0.008);
-    float swirl = (0.55 / (originalDist - r_event_horizon + 0.02)) * 2.4 * t_spawn * (1.0 - t_die);
+    float lensFactor = 0.02 * mix(t_grow * 0.40, 1.0, t_expand) * (1.0 - t_die) / (originalDist - r_event_horizon + 0.008);
+    float swirl = (0.55 / (originalDist - r_event_horizon + 0.02)) * 2.4 * mix(t_grow * 0.40, 1.0, t_expand) * (1.0 - t_die);
 
     // Звёзды с линзированием и закручиванием вокруг центра ЧД
-    vec2 starP = vec2(cos(angle + swirl + u_effect_timer * 0.18), sin(angle + swirl + u_effect_timer * 0.18)) * (originalDist + lensFactor);
+    vec2 starP = vec2(cos(angle + swirl + u_effect_timer * 0.65), sin(angle + swirl + u_effect_timer * 0.65)) * (originalDist + lensFactor);
     vec3 stars = getStars(starP);
 
     // Аккреционное кольцо — огненно-золотое свечение у кромки горизонта событий
-    float diskGlow = (0.016 * t_spawn * (1.0 - t_die)) / (originalDist - r_event_horizon + 0.004);
+    float diskGlow = (0.016 * mix(t_grow * 0.40, 1.0, t_expand) * (1.0 - t_die)) / (originalDist - r_event_horizon + 0.004);
     diskGlow *= smoothstep(r_event_horizon + 0.16, r_event_horizon, originalDist);
 
     // Сборка цвета
@@ -2218,12 +2222,11 @@ void main(void) {
         color = vec3(0.0, 0.0, 0.0);
     } else {
         // Снаружи — звёзды + аккреционное кольцо
-        color = stars + vec3(1.0, 0.42, 0.08) * diskGlow * 2.2;
+        color = stars * t_expand + vec3(1.0, 0.42, 0.08) * diskGlow * 2.2;
     }
 
-    // Плавное раскрытие внешнего фона ЧД в первые 0.70 сек,
-    // сквозь который просвечивают затухающие голубые лучи гиперпрыжка.
-    float bgAlpha = smoothstep(0.0, 0.70, u_effect_timer);
+    // Внешний фон: фаза 1 — 0.0 (прозрачный), фаза 2 — плавное появление космоса
+    float bgAlpha = smoothstep(10.0, 10.5, u_effect_timer);
     float bhMask = step(originalDist, r_event_horizon);
     float ringMask = clamp(diskGlow * 2.5, 0.0, 1.0);
     float outAlpha = clamp(max(max(bhMask, ringMask), bgAlpha), 0.0, 1.0);
@@ -2260,7 +2263,7 @@ class FinishBlackHoleEffect(Widget):
         if not self.canvas.shader.success:
             print("FinishBlackHoleEffect shader compile failed")
         self._timer = 0.0
-        self._duration = 3.0
+        self._duration = 15.0
         self._build_mesh()
         self.bind(pos=self.on_size)
         Clock.schedule_interval(self._update, 1.0 / 60.0)
@@ -2289,6 +2292,7 @@ class FinishBlackHoleEffect(Widget):
             self._mesh.vertices = verts
         self.canvas['u_resolution'] = [float(self.width), float(self.height)]
         self.canvas['u_touch_pos'] = [float(self.center_x), float(self.center_y)]
+        self.canvas['u_min_radius'] = float(FIG_R * 1.15)
 
     def _update(self, dt):
         """Ежекадровое обновление таймера и uniform-ов шейдера."""
@@ -2299,6 +2303,7 @@ class FinishBlackHoleEffect(Widget):
         self.canvas['u_resolution'] = [float(self.width), float(self.height)]
         self.canvas['u_touch_pos'] = [float(self.center_x), float(self.center_y)]
         self.canvas['u_effect_timer'] = float(self._timer)
+        self.canvas['u_min_radius'] = float(FIG_R * 1.15)
         self.canvas.ask_update()
 
         return True
@@ -2328,6 +2333,7 @@ uniform vec2 u_resolution;   // размер экрана в пикселях
 uniform float u_time;        // время трека, сек (0.0 и выше)
 uniform float u_progress;    // прогресс трека 0.0 (начало) .. 1.0 (финал)
 uniform float u_opacity;     // непрозрачность эффекта (0.0 .. 1.0)
+uniform float u_swirl;
 
 varying vec2 v_uv;
 
@@ -2335,6 +2341,10 @@ void main(void) {
     float resY = max(u_resolution.y, 1.0);
     vec2 uv = (v_uv * u_resolution - 0.5 * u_resolution) / resY;
     float r = length(uv) + 0.0001;
+    float rot = u_swirl * (0.45 / (r + 0.12));
+    float cs = cos(rot);
+    float sn = sin(rot);
+    uv = vec2(uv.x * cs - uv.y * sn, uv.x * sn + uv.y * cs);
     float a = atan(uv.y, uv.x);
 
     // Первые 8.0 сек — чёрный экран, затем плавное проявление к 14-й сек.
@@ -2376,7 +2386,7 @@ void main(void) {
     }
 
     // Приглушённая яркость; центр экрана остаётся чистым для чтения нот.
-    float brightness = fadeIn * 0.55 * smoothstep(0.05, 0.30, r) * smoothstep(1.3, 0.25, r);
+    float brightness = fadeIn * 0.55 * smoothstep(0.02, 0.25, r) * smoothstep(1.3, 0.25, r);
     // Premultiplied alpha для Kivy (GL_ONE, GL_ONE_MINUS_SRC_ALPHA).
     gl_FragColor = vec4(col * brightness * u_opacity, brightness * u_opacity);
 }
@@ -2430,12 +2440,14 @@ class HyperspaceBgEffect(Widget):
         self.canvas['u_time'] = 0.0
         self.canvas['u_progress'] = 0.0
         self.canvas['u_opacity'] = 1.0
+        self.canvas['u_swirl'] = 0.0
 
     def update_state(self, track_time, progress):
         """Обновить uniform-ы шейдера: время трека и прогресс 0..1."""
         self.canvas['u_time'] = float(track_time)
         self.canvas['u_progress'] = float(progress)
         self.canvas['u_opacity'] = float(self.opacity)
+        self.canvas['u_swirl'] = 0.0
         self.canvas['u_resolution'] = [float(self.width), float(self.height)]
         self.canvas.ask_update()
 

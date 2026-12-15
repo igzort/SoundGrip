@@ -262,6 +262,7 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         self._end_canvas = []           # РµС‘ Р·Р°С‚РµРјРЅРµРЅРёРµ (РёРЅСЃС‚СЂСѓРєС†РёРё canvas)
         self._end_score_lbl = None      # РєСЂСѓРїРЅС‹Р№ РёС‚РѕРіРѕРІС‹Р№ СЃС‡С‘С‚
         self._finish_t = 0.0            # С‚Р°Р№РјРµСЂ 3-СЃРµРєСѓРЅРґРЅРѕР№ С„РёРЅРёС€РЅРѕР№ РїРѕСЃР»РµРґРѕРІР°С‚РµР»СЊРЅРѕСЃС‚Рё
+        self._finish_sfx_played = False # Флаг: звук финиша уже запущен
         self._finish_effect = None      # РІРёРґР¶РµС‚ FinishBlackHoleEffect РІРѕ РІСЂРµРјСЏ С„РёРЅРёС€Р°
         self._end_root = None           # РєРѕРЅС‚РµР№РЅРµСЂ СЃ С‚Р°Р±Р»РёС†РµР№ СЃС‡С‘С‚Р° (РґР»СЏ Р°РЅРёРјР°С†РёРё)
         self._finish_rot = None         # Rotate-РёРЅСЃС‚СЂСѓРєС†РёСЏ РїР°РЅРµР»Рё СЃС‡С‘С‚Р°
@@ -1468,7 +1469,20 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
             if self._finish_effect is not None:
                 self._finish_effect.canvas['u_effect_timer'] = float(self._finish_t)
                 self._finish_effect.canvas.ask_update()
-            if self._finish_t >= 0.85:
+            if self._finish_t >= 7.0 and not getattr(self, '_finish_bh_layer_played', False):
+                self._finish_bh_layer_played = True
+                _sdir = os.path.dirname(os.path.abspath(__file__))
+                _p = os.path.join(_sdir, 'sfx', 'BlackHole.mp3')
+                if platform != 'android':
+                    from audio_engine import play_sfx_pc
+                    play_sfx_pc(_p, getattr(self, 'volume', 1.0))
+                else:
+                    from kivy.core.audio import SoundLoader
+                    _snd = SoundLoader.load(_p)
+                    if _snd is not None:
+                        _snd.volume = getattr(self, 'volume', 1.0)
+                        _snd.play()
+            if self._finish_t >= 14.0:
                 self._complete_finish_sequence()
 
         self.fx.update(dt)
@@ -1787,9 +1801,21 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         if self.state == 'playing' and duration > 0:
             all_notes_spawned = self.note_pointer >= len(self.level_notes)
             screen_clear = not self._active
-            if all_notes_spawned and screen_clear:
+            if now >= max(0.0, duration - 10.0):
+                if self._finish_effect is None:
+                    self._finish_effect = FinishBlackHoleEffect(
+                        size=Window.size, pos=(0, 0))
+                    self.add_widget(self._finish_effect,
+                                    index=max(0, len(self.children) - 1))
+                _pre_t = max(0.0, min(10.0, now - max(0.0, duration - 10.0)))
+                self._finish_effect._timer = _pre_t
+                self._finish_effect.canvas['u_effect_timer'] = float(_pre_t)
+                self._finish_effect.canvas.ask_update()
+                if hasattr(self, '_hyperspace') and self._hyperspace.canvas is not None:
+                    self._hyperspace.canvas['u_swirl'] = float(_pre_t / 10.0)
+            if all_notes_spawned and screen_clear and now >= duration:
                 self._record_run_stats(completed=True)
-                self._start_finish_sequence()   # С„РёРЅРёС€РЅР°СЏ Р°РЅРёРјР°С†РёСЏ, Р·Р°С‚РµРј СЌРєСЂР°РЅ СЃС‡С‘С‚Р°
+                self._start_finish_sequence()
 
         if self.state == 'effects':
             self._effects_autoslice(now)     # РїСЂРµРІСЊСЋ: С„РёРіСѓСЂС‹ С‚Р°СЋС‚ СЃР°РјРё

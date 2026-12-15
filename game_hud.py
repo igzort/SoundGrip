@@ -3,13 +3,15 @@
 
 import math
 import random
+import os
 
 from kivy.animation import Animation
 from kivy.clock import Clock
 from kivy.core.window import Window
-from kivy.graphics import Color, Line, PopMatrix, PushMatrix, Quad, Rectangle, Rotate, Scale
+from kivy.graphics import Color, Ellipse, Line, PopMatrix, PushMatrix, Quad, Rectangle, Rotate, Scale
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.floatlayout import FloatLayout
+from kivy.uix.label import Label
 from kivy.utils import platform
 
 from constants import *
@@ -24,7 +26,8 @@ class GameHudMixin:
 
     def _layout_bar(self, *_a):
         """Полоска-стадион по центру верхнего края; счёт — в левом углу."""
-        if self._is_android_mode() or self.state == 'effects' or not getattr(self, 'active', False):
+        _hide_hud = self._is_android_mode() or self.state in ('effects', 'finishing', 'ended') or not getattr(self, 'active', False)
+        if _hide_hud:
             self._bar_w.opacity = 0.0
         else:
             self._bar_w.opacity = 1.0
@@ -37,6 +40,10 @@ class GameHudMixin:
         self._score_lbl.pos = (SCORE_MARGIN,
                                self.height - PERFECT_BAR_MARGIN
                                - self._score_lbl.height)
+        if self.state in ('effects', 'finishing', 'ended') or not getattr(self, 'active', False):
+            self._score_lbl.opacity = 0.0
+        else:
+            self._score_lbl.opacity = 1.0
         h_bar = max(2.0, _sc(3.5))
         if hasattr(self, '_pb_bg'):
             self._pb_bg.pos = (self.x, self.height - h_bar)
@@ -67,8 +74,11 @@ class GameHudMixin:
                 fg.pos = (seg_x, 0.0)
                 fg.size = (seg_w, h_bar)
         # скрыть комбо-бар и деления щита в витрине эффектов / когда трек не запущен
-        if self.state == 'effects' or not getattr(self, 'active', False):
+        if self.state in ('effects', 'finishing', 'ended') or not getattr(self, 'active', False):
             self._bar_w.opacity = 0.0
+            if hasattr(self, '_pb_bg'):
+                self._pb_bg.size = (0.0, 0.0)
+                self._pb_fg.size = (0.0, 0.0)
             for bg, col, fg in self._hp_segs:
                 bg.size = (0.0, 0.0)
                 fg.size = (0.0, 0.0)
@@ -146,6 +156,13 @@ class GameHudMixin:
         """Финиш: общий счёт на весь экран + фанфары."""
         self._build_end_panel(finish_transform=False)
 
+    def _finish_to_track_select(self):
+        """Выйти из игры в меню выбора уровня (tracks) через приложение."""
+        from kivy.app import App
+        app = App.get_running_app()
+        if hasattr(app, '_finish_to_track_select'):
+            app._finish_to_track_select()
+
     def _build_end_panel(self, finish_transform=False):
         """Создать финальную панель со статистикой в конце уровня."""
         if getattr(self, '_end_lbls', None):
@@ -155,6 +172,8 @@ class GameHudMixin:
         self._bar = 0.0
         self._bar_w.set_value(0.0, color=PERFECT_RGB)
         cx, cy = self.width * 0.5, self.height * 0.5
+        d = min(self.width, self.height) * 0.74
+        r = d * 0.5
 
         self._end_root = FloatLayout(size=self.size, pos=self.pos)
         self.add_widget(self._end_root)
@@ -167,38 +186,127 @@ class GameHudMixin:
             with self._end_root.canvas.after:
                 PopMatrix()
 
-        def _mk(text, dy, font, rgb):
-            lbl = BevelLabel(text=text, rgb=rgb, font=font,
-                             size_hint=(None, None))
-            lbl.pos = (cx - lbl.width * 0.5, cy + dy)
+        # --- неоновый медальон под текущую сложность -----------------------
+        diff = getattr(self, 'difficulty', 'easy')
+        DIFF_BORDER = {
+            'easy':   (0.15, 0.85, 1.00, 0.90),
+            'medium': (1.00, 0.85, 0.15, 0.92),
+            'hard':   (1.00, 0.22, 0.25, 0.92),
+        }
+        DIFF_BG = {
+            'easy':   (0.04, 0.08, 0.14, 0.88),
+            'medium': (0.14, 0.11, 0.03, 0.88),
+            'hard':   (0.15, 0.04, 0.05, 0.88),
+        }
+        border_rgba = DIFF_BORDER.get(diff, DIFF_BORDER['easy'])
+        bg_rgba = DIFF_BG.get(diff, DIFF_BG['easy'])
+
+        def _redraw_end_circle(*args):
+            """Перерисовать круг медальона под актуальный pos/size корня."""
+            for ins in getattr(self, '_end_circle_ins', []):
+                try:
+                    self._end_root.canvas.before.remove(ins)
+                except Exception:  # noqa: BLE001
+                    pass
+            self._end_circle_ins = []
+            w = float(self._end_root.width)
+            h = float(self._end_root.height)
+            d = min(w, h) * 0.74
+            r = d * 0.5
+            ccx, ccy = w * 0.5, h * 0.5
+            with self._end_root.canvas.before:
+                c_bg = Color(*bg_rgba)
+                ellipse = Ellipse(pos=(ccx - r, ccy - r), size=(d, d))
+                c_glow = Color(border_rgba[0], border_rgba[1], border_rgba[2], 0.25)
+                glow = Line(circle=(ccx, ccy, r + _sc(2)), width=_sc(4.0))
+                c_ring = Color(*border_rgba)
+                ring = Line(circle=(ccx, ccy, r), width=_sc(2.2))
+            self._end_circle_ins = [c_bg, ellipse, c_glow, glow, c_ring, ring]
+
+        self._end_root.bind(pos=_redraw_end_circle, size=_redraw_end_circle)
+        _redraw_end_circle()
+
+        def _mk(text, dy, font_size, rgba):
+            lbl = Label(
+                text=text,
+                font_size=font_size,
+                bold=True,
+                italic=True,
+                color=rgba,
+                size_hint=(None, None),
+            )
+            lbl.texture_update()
+
+            def _center(*_a):
+                lbl.size = lbl.texture_size
+                lbl.pos = (cx - lbl.texture_size[0] * 0.5, cy + dy)
+
+            lbl.bind(texture_size=_center)
+            _center()
             self._end_root.add_widget(lbl)
             self._end_lbls.append(lbl)
             return lbl
 
-        _mk('ФИНАЛ', _sc(110.0), _sc(44), SCORE_RGB)
-        _mk('%d ОЧКОВ' % self._score, _sc(40.0), _sc(64), PERFECT_RGB)
-        _mk('Лучшая серия x%d   Срезано: %d   miss: %d'
-            % (self._best_combo, int(self._score // SCORE_PER_CUT),
-               self._nmiss),
-            _sc(-30.0), _sc(24), (0.78, 0.88, 1.00))
+        # --- статистика трека до/после забега ------------------------------
+        track_key = (self.map_name or (getattr(self.track, 'map_name', '')
+                                       if getattr(self, 'track', None) else '')).strip().lower().replace('-', '_')
+        if not track_key and getattr(self, 'track', None):
+            track_key = (getattr(self.track, 'title', '') or '').strip().lower().replace('-', '_')
+        progress = getattr(self, 'progress', None)
+        stats = progress.get_track_stats(track_key, diff) if progress is not None else {}
+        best_score = int(stats.get('best_score', 0))
+
+        diff_label = {'easy': 'ЛЁГКАЯ', 'medium': 'СРЕДНЯЯ', 'hard': 'СЛОЖНАЯ'}.get(
+            diff, 'ЛЁГКАЯ')
+        track_title = getattr(self.track, 'title', self.map_name or '')
+
+        total_notes = len(getattr(self, 'level_notes', None) or [])
+        nhit = int(getattr(self, '_nhit', 0))
+        nmiss = int(getattr(self, '_nmiss', 0))
+        quality_pct = int(round(100.0 * nhit / max(1, total_notes, nhit + nmiss)))
+
+        if self._score > best_score and self._score > 0:
+            record_text = '★ НОВЫЙ РЕКОРД!'
+            record_rgb = (1.0, 0.85, 0.15, 1.0)
+        else:
+            record_text = 'Рекорд: %d' % max(best_score, self._score)
+            record_rgb = (0.75, 0.88, 1.0, 0.95)
+
+        # --- размещение строго внутри круга (центр cx, cy, радиус r) --------
+        _mk('УРОВЕНЬ ПРОЙДЕН!', r * 0.62, _sc(22), border_rgba)
+        _mk('%s • %s' % (track_title.upper(), diff_label), r * 0.44, _sc(16), (0.75, 0.88, 1.0, 0.90))
+        _mk('%d ОЧКОВ' % self._score, r * 0.22, _sc(42), (1.0, 1.0, 1.0, 1.0))
+        _mk(record_text, r * 0.04, _sc(17), record_rgb)
+        if quality_pct >= 100:
+            if diff == 'easy':
+                _mk('ОТКРЫТА СРЕДНЯЯ СЛОЖНОСТЬ!', -r * 0.08, _sc(15), (1.0, 0.88, 0.25, 1.0))
+            elif diff == 'medium':
+                _mk('ОТКРЫТА СЛОЖНАЯ СЛОЖНОСТЬ!', -r * 0.08, _sc(15), (1.0, 0.88, 0.25, 1.0))
+        _mk('Качество: %d%%   •   Макс. комбо: x%d' % (quality_pct, self._best_combo), -r * 0.22, _sc(17), (0.85, 0.93, 1.0, 0.95))
+        _mk('Срезано: %d   •   Пропущено: %d' % (nhit, nmiss), -r * 0.34, _sc(17), (0.85, 0.93, 1.0, 0.95))
+
         self._end_buttons = []
-        btn_w, btn_h = _sc(300.0), _sc(50.0)
+        btn_w = _sc(230.0)
+        btn_h = _sc(30.0)
+        spacing = _sc(2.0)
 
         btn_box = BoxLayout(
             orientation='vertical',
+            spacing=spacing,
             size_hint=(None, None),
-            pos_hint={'center_x': 0.5},
-            size=(btn_w, btn_h * 2 + _sc(20.0)),
+            size=(btn_w, btn_h * 3 + spacing * 2),
         )
-        btn_box.pos = (
-            cx - btn_w * 0.5,
-            cy + _sc(-90.0) - btn_h - _sc(20.0),
-        )
+        btn_box.pos = (cx - btn_w * 0.5, cy - r * 0.84)
 
         btn_repeat = PauseMenuItem(self, 'Повторить', lambda *a: self.reset(),
                                    size=(btn_w, btn_h), size_hint=(None, None))
         btn_box.add_widget(btn_repeat)
         self._end_buttons.append(btn_repeat)
+        btn_tracks = PauseMenuItem(self, 'Выбор уровня',
+                                   lambda *a: self._finish_to_track_select(),
+                                   size=(btn_w, btn_h), size_hint=(None, None))
+        btn_box.add_widget(btn_tracks)
+        self._end_buttons.append(btn_tracks)
         btn_menu = PauseMenuItem(self, 'В главное меню',
                                  lambda *a: self._pause_to_main_menu(),
                                  size=(btn_w, btn_h), size_hint=(None, None))
@@ -252,23 +360,48 @@ class GameHudMixin:
         if hasattr(self, '_record_run_stats'):
             self._record_run_stats(completed=True)
         self.state = 'finishing'
-        self._finish_t = 0.0
-        self._stop_sound()
+        self._finish_t = 10.0
+        self._finish_effect._timer = 10.0
+        self._finish_sfx_played = False
+        self._finish_bh_layer_played = False
         self._update_gear_visibility()
         self.note_pointer = len(self.level_notes)
         for s in list(self._active):
             self._remove(s)
         self._active.clear()
-        self._finish_effect = FinishBlackHoleEffect(
-            size=Window.size, pos=(0, 0))
-        self.add_widget(self._finish_effect)
-        self._build_end_panel(finish_transform=True)
-        if hasattr(self, '_end_root') and self._end_root is not None:
-            self.remove_widget(self._end_root)
-            self.add_widget(self._end_root)
-        self._start_finish_panel_animation(duration=0.85)
+        if self._finish_effect is None:
+            self._finish_effect = FinishBlackHoleEffect(
+                size=Window.size, pos=(0, 0))
+            self.add_widget(self._finish_effect,
+                            index=max(0, len(self.children) - 1))
+        self._finish_t = 10.0
+        self._finish_effect._timer = 10.0
+        self._finish_effect.canvas['u_effect_timer'] = 10.0
+        self._finish_effect.canvas.ask_update()
+
+        self._layout_bar()
+        self._update_hp_bar()
+        _sdir = os.path.dirname(os.path.abspath(__file__))
+        _snd_paths = [os.path.join(_sdir, 'sfx', 'VzryvBH.mp3'),
+                      os.path.join(_sdir, 'sfx', 'VzryvBH.mp3')]
+        if platform != 'android':
+            from audio_engine import play_sfx_pc
+            for _p in _snd_paths:
+                if os.path.exists(_p):
+                    play_sfx_pc(_p, getattr(self, 'volume', 1.0))
+                    break
+        else:
+            from kivy.core.audio import SoundLoader
+            for _p in _snd_paths:
+                if os.path.exists(_p):
+                    _snd = SoundLoader.load(_p)
+                    if _snd is not None:
+                        _snd.volume = getattr(self, 'volume', 1.0)
+                        _snd.play()
+                        break
+
         if hasattr(self, '_hyperspace'):
-            Animation(opacity=0.0, duration=0.70).start(self._hyperspace)
+            Animation(opacity=0.0, duration=0.5).start(self._hyperspace)
 
     def _start_finish_panel_animation(self, duration=0.85):
         """Анимация панели финиша: вращение -360° -> 0°, масштаб 0 -> 1."""
@@ -283,6 +416,13 @@ class GameHudMixin:
             self._finish_scl.x = self._finish_scl.y = self._finish_scl.z = 1.0
         self._finish_t = 0.0
         self.state = 'ended'
+        self._build_end_panel(finish_transform=False)
+        if getattr(self, '_end_root', None) is not None:
+            self.remove_widget(self._end_root)
+            self.add_widget(self._end_root)
+        if getattr(self, '_end_root', None) is not None:
+            self._end_root.disabled = False
+            Animation(opacity=1.0, duration=0.25).start(self._end_root)
 
     def _clear_float(self):
         """Удалить все плавающие текстовые метки (кроме основного счёта)."""
@@ -293,6 +433,13 @@ class GameHudMixin:
 
     def _clear_end(self):
         """Очистить экран финиша (метки, кнопки, эффекты, холст)."""
+        self._finish_sfx_played = False
+        _bh = getattr(self, '_finish_bh_snd', None)
+        if _bh is not None:
+            try:
+                _bh.stop()
+            except Exception:  # noqa: BLE001
+                pass
         for lbl in getattr(self, '_end_lbls', None) or []:
             if lbl.parent is not None:
                 lbl.parent.remove_widget(lbl)
@@ -332,7 +479,7 @@ class GameHudMixin:
         if not hasattr(self, '_hp_segs'):
             return
         # скрыть деления щита в витрине эффектов / когда трек не запущен
-        if self.state == 'effects' or not getattr(self, 'active', False):
+        if self.state in ('effects', 'finishing', 'ended') or not getattr(self, 'active', False):
             for bg, col, fg in self._hp_segs:
                 bg.size = (0.0, 0.0)
                 fg.size = (0.0, 0.0)

@@ -515,7 +515,7 @@ class MenuWidget(FloatLayout):
             self.add_widget(self._track_carousel)
         elif self.mode == 'main':
             self._rows = [
-                ('Выбор мелодии', self._open_tracks, None),
+                ('Выбор уровня', self._open_tracks, None),
                 ('Эффекты',       self._open_effects, None),
                 ('Настройки',     self._open_options, None),
                 ('Об игре',       self._open_about, None),
