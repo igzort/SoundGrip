@@ -4,6 +4,9 @@
 import math
 import random
 
+from kivy.core.window import Window
+from kivy.utils import platform
+
 from kivy.uix.widget import Widget
 from kivy.graphics import Color, Ellipse, Line, Triangle, PushMatrix, PopMatrix, Rotate, Rectangle
 from kivy.graphics.texture import Texture
@@ -359,17 +362,18 @@ class FlySphere(Widget):
 
     def radius_at(self, now):
         """Текущий радиус сферы (рост от 30% до 100% за rise)."""
+        dyn_r = 22.5 * max(0.5, float(Window.height) / 600.0) * (1.5 if platform == 'android' else 1.0)
         grow = min(1.0, max(0.0,
                             (now - self._born) / max(self.rise, 0.05)))
         if self._path_fn is not None and not self._depth_scale:
             # Потоковые сферы со сторон экрана — сразу 100% размера;
             # плавный рост от 0.06 остаётся только для depth_scale (центр).
-            return SPHERE_R * self._scale_mult
+            return dyn_r * self._scale_mult
         if self._depth_scale:
             grow = min(1.0, max(0.0,
                                 (now - self._born) / max(self.hit_time - self._born, 0.05)))
-            return SPHERE_R * (0.06 + 0.94 * grow) * self._scale_mult
-        return SPHERE_R * (0.30 + 0.70 * grow) * self._scale_mult
+            return dyn_r * (0.06 + 0.94 * grow) * self._scale_mult
+        return dyn_r * (0.30 + 0.70 * grow) * self._scale_mult
 
     def on_screen(self, now):
         """Видима ли сфера на экране (с учётом CULL_MARGIN)."""

@@ -37,6 +37,8 @@ class GameHudMixin:
         self._bar_w.pos = ((self.width - bw) * 0.5,
                            self.height - PERFECT_BAR_H - PERFECT_BAR_MARGIN)
         self._score_lbl.size_hint = (None, None)
+        self._score_lbl.texture_update()
+        self._score_lbl.size = self._score_lbl.texture_size
         self._score_lbl.pos = (SCORE_MARGIN,
                                self.height - PERFECT_BAR_MARGIN
                                - self._score_lbl.height)
@@ -265,7 +267,7 @@ class GameHudMixin:
         nmiss = int(getattr(self, '_nmiss', 0))
         quality_pct = int(round(100.0 * nhit / max(1, total_notes, nhit + nmiss)))
 
-        if self._score > best_score and self._score > 0:
+        if getattr(self, '_is_new_record', False):
             record_text = '★ НОВЫЙ РЕКОРД!'
             record_rgb = (1.0, 0.85, 0.15, 1.0)
         else:

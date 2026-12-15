@@ -12,7 +12,7 @@ Esc — назад (из подменю в главное, из главного
 """
 from kivy.core.window import Window
 from kivy.core.text import Label as CoreLabel
-from kivy.graphics import Color, Rectangle, Line, Ellipse
+from kivy.graphics import Color, Rectangle, Line, Ellipse, InstructionGroup
 from kivy.clock import Clock
 from kivy.animation import Animation
 
@@ -327,6 +327,8 @@ class MenuWidget(FloatLayout):
                  on_scale_mode=None, on_difficulty=None, progress=None,
                  **kw):
         super().__init__(**kw)
+        self.size = Window.size
+        self.pos = (0, 0)
         self.on_play = on_play or (lambda _t: None)
         self.on_exit = on_exit or (lambda: None)
         self.on_volume = on_volume or (lambda _v: None)
@@ -357,41 +359,69 @@ class MenuWidget(FloatLayout):
         self._neon_squares = []        # квадратные неоновые кнопки (offset / scale)
 
         Window.bind(on_key_down=self._on_key)
+        Window.bind(size=self._on_window_resize)
         self.rebuild()
 
         # --- виртуальные часы для неоновой пульсации заголовка ---
         self._fx_clock = 0.0
         # кэш текстур для экрана «Об игре»
         self._about_textures = None
+        self._redraw_bg()
+
+    def _on_window_resize(self, *args):
+        """При изменении размера окна (в т.ч. фуллскрин <-> окно) прижать меню
+        к новому размеру экрана и перестроить, если меню отображается."""
+        self.size = Window.size
+        self.pos = (0, 0)
+        self._redraw_bg()
+        if self.parent is not None:
+            self.rebuild()
+
+    def _redraw_bg(self):
+        """Перерисовать фон (заголовок SOUNDGRIP + звёзды) под актуальный
+        размер окна. Очищает старые инструкции фона, чтобы не затереть
+        дочерние виджеты."""
+        scale = max(0.5, float(Window.height) / 600.0)
+
+        # --- удаляем старую группу заголовка с основного canvas, если была ---
+        if hasattr(self, '_title_group'):
+            try:
+                self.canvas.remove(self._title_group)
+            except ValueError:
+                pass
+
+        self._title_group = InstructionGroup()
         # --- крупный заголовок игры "SOUNDGRIP" (верх экрана) ---
-        self._title_cl = CoreLabel(text='SOUNDGRIP', font_size=_sc(54), bold=True)
+        self._title_cl = CoreLabel(text='SOUNDGRIP', font_size=_sc(54 * scale), bold=True)
         self._title_cl.refresh()
         self._title_tex = self._title_cl.texture
         self._title_size = self._title_tex.size
         self._title_pos = (Window.width * 0.5 - self._title_size[0] * 0.5,
                            Window.height * 0.88)
-        with self.canvas:
-            # --- постоянное яркое неоновое glow-свечение заголовка (контур) ---
-            Color(*COL_NEON_CYAN)
-            for dx, dy in ((-4, 0), (4, 0), (0, -4), (0, 4),
-                           (-3, -3), (-3, 3), (3, -3), (3, 3),
-                           (-2, 0), (2, 0), (0, -2), (0, 2),
-                           (-1, -1), (-1, 1), (1, -1), (1, 1)):
-                Rectangle(texture=self._title_tex,
-                          pos=(self._title_pos[0] + dx, self._title_pos[1] + dy),
-                          size=self._title_size)
-            # --- сам заголовок: яркая_fill с пульсирующей альфой ---
-            self.title_color = Color(1.0, 1.0, 1.0, 1.0)
-            Rectangle(texture=self._title_tex,
-                      pos=self._title_pos, size=self._title_size)
 
-        # --- фоновые звёзды главного меню (рисуются на self.canvas.before, за кнопками) ---
+        # --- постоянное яркое неоновое glow-свечение заголовка (контур) ---
+        self._title_group.add(Color(*COL_NEON_CYAN))
+        for dx, dy in ((-4, 0), (4, 0), (0, -4), (0, 4),
+                       (-3, -3), (-3, 3), (3, -3), (3, 3),
+                       (-2, 0), (2, 0), (0, -2), (0, 2),
+                       (-1, -1), (-1, 1), (1, -1), (1, 1)):
+            self._title_group.add(Rectangle(texture=self._title_tex,
+                          pos=(self._title_pos[0] + dx, self._title_pos[1] + dy),
+                          size=self._title_size))
+        # --- сам заголовок: яркая_fill с пульсирующей альфой ---
+        self.title_color = Color(1.0, 1.0, 1.0, 1.0)
+        self._title_group.add(self.title_color)
+        self._title_group.add(Rectangle(texture=self._title_tex,
+                      pos=self._title_pos, size=self._title_size))
+        self.canvas.add(self._title_group)
+
+        # --- фоновые звёзды главного меню (данные для анимации в update) ---
         self.menu_stars = []
         for _ in range(150):
             self.menu_stars.append({
                 'x': random.uniform(0, Window.width),
                 'y': random.uniform(0, Window.height),
-                'size': random.uniform(_sc(3.5), _sc(6.0)),
+                'size': random.uniform(_sc(3.5 * scale), _sc(6.0 * scale)),
                 'speed': random.uniform(2.0, 8.0),
                 'color': random.choice([
                     (0.4, 0.9, 1.0, 0.6),   # мягкий бирюзовый
@@ -448,9 +478,13 @@ class MenuWidget(FloatLayout):
 
     def rebuild(self):
         """Перестроить меню для текущего self.mode и self._rows."""
+        self._redraw_bg()
         self.clear_widgets()
         self._items = []
         self._track_carousel = None
+
+        # Масштаб шрифтов и позиций от актуальной высоты окна
+        scale = Window.height / 600.0
 
         # --- определяем строки для текущего режима ---
         if self.mode == 'effects':
@@ -511,7 +545,8 @@ class MenuWidget(FloatLayout):
             self._track_carousel = TrackCarouselView(
                 tracks=self.tracks, progress=self.progress,
                 on_play=self.on_play, on_difficulty=self.on_difficulty,
-                initial_idx=self.track_idx)
+                initial_idx=self.track_idx,
+                size=Window.size, pos=(0, 0), size_hint=(None, None))
             self.add_widget(self._track_carousel)
         elif self.mode == 'main':
             self._rows = [
@@ -528,8 +563,47 @@ class MenuWidget(FloatLayout):
             ]
             self.status = 'О игре'
 
+        # --- некликабельный неоновый заголовок текущего подменю ---
+        # (под логотипом SOUNDGRIP на высоте 0.75 экрана; не обрабатывает касания)
+        if self.mode != 'main':
+            _submenu_titles = {
+                'tracks': 'ВЫБОР УРОВНЯ',
+                'effects': 'ЭФФЕКТЫ',
+                'effects_stars': 'ЭФФЕКТЫ ЗВЁЗД',
+                'effects_neutron': 'НЕЙТРОННАЯ ЗВЕЗДА',
+                'options': 'НАСТРОЙКИ',
+                'sound': 'ЗВУК И ВИБРАЦИЯ',
+                'offset': 'ЗАДЕРЖКА ЗВУКА',
+                'scale': 'МАСШТАБ',
+                'about': 'ОБ ИГРЕ',
+            }
+            _title_text = _submenu_titles.get(self.mode)
+            if _title_text:
+                _cl = CoreLabel(
+                    text=_title_text, font_size=24 * scale, bold=True, italic=True)
+                _cl.refresh()
+                _tw, _th = _cl.texture.size
+                self._submenu_title = Label(
+                    text=_title_text,
+                    font_size=24 * scale,
+                    bold=True,
+                    italic=True,
+                    color=(0.55, 0.90, 1.0, 0.92),
+                    size_hint=(None, None),
+                    size=(_tw, _th),
+                )
+                self._submenu_title.pos = (
+                    Window.width * 0.5 - _tw * 0.5,
+                    Window.height * 0.75 - _th * 0.5,
+                )
+                # тонкая горизонтальная линия под заголовком
+                with self._submenu_title.canvas.before:
+                    Color(0.55, 0.90, 1.0, 0.92)
+                    Line(points=[0, -10, _tw, -10], width=1.1)
+                self.add_widget(self._submenu_title)
+
         # --- создаём пункты ---
-        start_y = Window.height * 0.44 + len(self._rows) * _sc(56) * 0.5
+        start_y = Window.height * 0.44 + len(self._rows) * 56 * scale * 0.5
         for i, row in enumerate(self._rows):
             text = row[0]
             action = row[1]
@@ -548,14 +622,14 @@ class MenuWidget(FloatLayout):
                 # кнопку «Назад» ставим ниже последней белой строки
                 # («Музыка — ParagonX9, Sparkler») на один шаг _sc(56)
                 cy = Window.height * 0.55
-                line_h = _sc(34)
+                line_h = 34 * scale
                 total_h = 3 * line_h
                 start_y = cy + total_h * 0.5
-                cl = CoreLabel(text='Музыка — ParagonX9, Sparkler', font_size=_sc(24), bold=False)
+                cl = CoreLabel(text='Музыка — ParagonX9, Sparkler', font_size=24 * scale, bold=False)
                 cl.refresh()
                 th_text = cl.texture.size[1]
                 bottom_text_y = start_y - 2 * line_h - th_text * 0.5
-                y = bottom_text_y - _sc(56)
+                y = bottom_text_y - 56 * scale
                 x = cx - tw * 0.5
             elif self.mode == 'tracks':
                 # кнопку «Назад» опускаем вниз, под каруселью треков
@@ -582,7 +656,7 @@ class MenuWidget(FloatLayout):
                         x = ccx - tw * 0.5
             else:
                 x = cx - tw * 0.5
-                y = start_y - i * _sc(56)
+                y = start_y - i * 56 * scale
             mi.pos = (x, y)
             mi._redraw()
             self._items.append(mi)

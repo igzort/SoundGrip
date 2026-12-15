@@ -35,6 +35,7 @@ from kivy.config import Config
 Config.set('graphics', 'maxfps', '0')   # СЂРµРЅРґРµСЂ РЅР° С‡Р°СЃС‚РѕС‚Рµ РјРѕРЅРёС‚РѕСЂР° (vsync)
 from kivy.core.window import Window
 from kivy.utils import platform
+from kivy.uix.label import Label
 
 # jnius РґРѕСЃС‚СѓРїРµРЅ С‚РѕР»СЊРєРѕ РЅР° Android (python-for-android); РЅР° РџРљ РёРјРїРѕСЂС‚ СѓРїР°РґС‘С‚ вЂ” С‚РёС…Рѕ РїСЂРѕРїСѓСЃРєР°РµРј.
 try:
@@ -303,8 +304,8 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         self.add_widget(self._bar_w)                       # РїРѕ СЂР°Р·РјРµСЂСѓ СЌРєСЂР°РЅР°
 
         # --- РћР§РљР СЃРІРµСЂС…Сѓ: СЃС‡С‘С‚ СЂР°СЃС‚С‘С‚ РЅР° SCORE_PER_CUT Р·Р° РєР°Р¶РґСѓСЋ С„РёРіСѓСЂСѓ ------
-        self._score_lbl = BevelLabel(text='0', rgb=SCORE_RGB,
-                                     font=SCORE_FONT, size_hint=(None, None))
+        self._score_lbl = Label(text='0', font_size=SCORE_FONT, bold=True, italic=True,
+                                color=SCORE_RGB, size_hint=(None, None))
         self.add_widget(self._score_lbl)
         self.bind(size=self._layout_bar, pos=self._layout_bar)
         self._layout_bar()
@@ -502,13 +503,19 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         РЎС‚Р°СЂС‹Р№ С†РёРєР» СЃРїР°РІРЅР° РїРµСЂРµРЅРµСЃРµРЅ РІ update() вЂ” С‚РёРє-Р±Р°Р·РёСЃРЅС‹Р№ while.
         """
         h = self.fx._view_h()
-        peak = h * TOSS_PEAK + TOSS_PEAK_JITTER        # СЃР°РјС‹Р№ РІС‹СЃРѕРєРёР№ Р°РїРµРєСЃ
-        drop_b = max(1.0, peak - TOSS_LAUNCH_Y)        # СЃРЅРёР·Сѓ РґРѕ Р°РїРµРєСЃР°
-        drop_t = max(1.0, (h + TOP_LAUNCH_MARGIN)      # СЃРІРµСЂС…Сѓ РґРѕ Р°РїРµРєСЃР°
-                     - (h * TOSS_PEAK - TOSS_PEAK_JITTER))
+        scale = max(0.5, float(h) / 600.0)
+        toss_g = 1500.0 * scale
+        toss_g_down = 375.0 * scale
+        launch_y_bot = -90.0 * scale
+        top_margin = 110.0 * scale
+        peak_jitter = 45.0 * scale
+        peak = h * TOSS_PEAK + peak_jitter        # СЃР°РјС‹Р№ РІС‹СЃРѕРєРёР№ Р°РїРµРєСЃ
+        drop_b = max(1.0, peak - launch_y_bot)        # СЃРЅРёР·Сѓ РґРѕ Р°РїРµРєСЃР°
+        drop_t = max(1.0, (h + top_margin)      # СЃРІРµСЂС…Сѓ РґРѕ Р°РїРµРєСЃР°
+                     - (h * TOSS_PEAK - peak_jitter))
         # 'top' Р»РµС‚РёС‚ СЃРІРµСЂС…Сѓ РІРґРІРѕРµ РјРµРґР»РµРЅРЅРµРµ (TOP_G_K) => СЂРѕР¶РґР°РµС‚СЃСЏ РІРґРІРѕРµ СЂР°РЅСЊС€Рµ
-        ahead = max(math.sqrt(2.0 * drop_b / TOSS_G),
-                    math.sqrt(2.0 * drop_t / (TOSS_G * TOP_G_K))) + 0.05
+        ahead = max(math.sqrt(2.0 * drop_b / toss_g),
+                    math.sqrt(2.0 * drop_t / (toss_g * TOP_G_K))) + 0.05
         self.ahead_seconds = ahead
         self.ahead_ticks = ahead / self.tick_duration
 
@@ -636,19 +643,25 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         if is_neutron:
             self._neutron_last_spawn = now
         mode = self._pick_mode(n['t'], float(self.map_data.get('duration') or 0.0))
-        # Р°РїРµРєСЃ С‡СѓС‚СЊ РІС‹С€Рµ С†РµРЅС‚СЂР°, Р РћР’РќРћ РІ Р±РёС‚ -- С‚Р°РєС‚ СЃРѕС…СЂР°РЅСЏРµС‚СЃСЏ РІСЃРµРіРґР°
-        ay = h * TOSS_PEAK + random.uniform(-TOSS_PEAK_JITTER,
-                                            TOSS_PEAK_JITTER)
+        scale = max(0.5, float(h) / 600.0)
+        toss_g = 1500.0 * scale
+        toss_g_down = 375.0 * scale
+        launch_y_bot = -90.0 * scale
+        top_margin = 110.0 * scale
+        peak_jitter = 45.0 * scale
+        x_min = 90.0 * scale
+        v0_top = 288.0 * scale
+        ay = h * TOSS_PEAK + random.uniform(-peak_jitter, peak_jitter)
         # РіСЂР°РІРёС‚Р°С†РёСЏ РїРѕР»С‘С‚Р°: Сѓ СЂРµР¶РёРјР° 'top' РѕРЅР° РјСЏРіС‡Рµ (Р»РµР№С‚-РіРµР№Рј, РІРґРІРѕРµ
         # РјРµРґР»РµРЅРЅРµРµ СЃРІРµСЂС…Сѓ РІРЅРёР·) -- Р·Р°РґР°С‘С‚СЃСЏ РЅРёР¶Рµ РІ РІРµС‚РєРµ
-        g_up, g_down = TOSS_G, TOSS_G_DOWN
+        g_up, g_down = toss_g, toss_g_down
         if mode == 'side':
             # РґСѓРіР° СЃ Р‘РћРљРћР’РћР“Рћ РЅРёР¶РЅРµРіРѕ СѓРіР»Р° С‡РµСЂРµР· С†РµРЅС‚СЂ РЅР° РґСЂСѓРіРѕР№ РєСЂР°Р№
             side = random.choice((-1.0, 1.0))
             ax = w * 0.5 + random.uniform(-60.0, 60.0)
-            launch_y = TOSS_LAUNCH_Y
-            g_up = TOSS_G * TOP_G_K
-            g_down = TOSS_G_DOWN * TOP_G_K
+            launch_y = launch_y_bot
+            g_up = toss_g * TOP_G_K
+            g_down = toss_g_down * TOP_G_K
             rise = math.sqrt(max(0.05, 2.0 * (ay - launch_y) / g_up))
             # РіРѕСЂРёР·РѕРЅС‚Р°Р»СЊРЅР°СЏ СЃРєРѕСЂРѕСЃС‚СЊ -15% (SIDE_SPEED_K): РґСѓРіР° РёРґС‘С‚ РјРµРґР»РµРЅРЅРµРµ,
             # РЅРѕ Р°РїРµРєСЃ РїРѕ-РїСЂРµР¶РЅРµРјСѓ Р РћР’РќРћ РІ Р±РёС‚ -- СЂРёС‚Рј РЅРµ РјРµРЅСЏРµС‚СЃСЏ
@@ -656,17 +669,17 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         elif mode == 'top':
             # РїР°РґРµРЅРёРµ РЎР’Р•Р РҐРЈ: СЃС‚Р°СЂС‚ РЅР°Рґ СЌРєСЂР°РЅРѕРј, РЅРёР· РґСѓРіРё -- СЂРѕРІРЅРѕ РІ Р±РёС‚.
             ax = random.uniform(w * 0.2, w * 0.8)
-            launch_y = h + TOP_LAUNCH_MARGIN
-            v0 = _sc(288.0)
+            launch_y = h + top_margin
+            v0 = v0_top
             dist_y = max(1.0, launch_y - ay)
             g_up = (v0 * v0) / (2.0 * dist_y)
             g_down = g_up * 0.25
             rise = v0 / g_up
             vx = random.uniform(-40.0, 40.0)     # РїРѕС‡С‚Рё РІРµСЂС‚РёРєР°Р»СЊРЅС‹Р№ СЃРїСѓСЃРє
         else:  # 'bottom' -- РІРµСЂС‚РёРєР°Р»СЊРЅС‹Р№ РїРѕРґР±СЂРѕСЃ РЎРќРР—РЈ, Р°РїРµРєСЃ РІ Р±РёС‚
-            ax = random.uniform(TOSS_X_MIN, w - TOSS_X_MIN)
-            launch_y = TOSS_LAUNCH_Y
-            rise = math.sqrt(max(0.05, 2.0 * (ay - launch_y) / TOSS_G))
+            ax = random.uniform(x_min, w - x_min)
+            launch_y = launch_y_bot
+            rise = math.sqrt(max(0.05, 2.0 * (ay - launch_y) / toss_g))
             vx = random.uniform(-40.0, 40.0)
         if is_neutron:
             # Нейтронная звезда: прямой равномерный полёт без дуги, скорость
@@ -813,7 +826,8 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         s = FlySphere(0.0, 0.0, 0.0, rise, hit_time, 'onset',
                       screen_w=self.width, screen_h=self.height,
                       figure='star', rgb=rgb,
-                      path_fn=path_fn, max_life=max_life)
+                      path_fn=path_fn, max_life=max_life,
+                      scale_mult=0.86)
         self._active.append(s)
         self.add_widget(s)
 
@@ -1182,7 +1196,7 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
     def _add_score(self, n=SCORE_PER_CUT):
         """РќР°С‡РёСЃР»РёС‚СЊ РѕС‡РєРё Р·Р° СЂР°Р·СЂРµР·Р°РЅРЅСѓСЋ С„РёРіСѓСЂСѓ Рё РѕР±РЅРѕРІРёС‚СЊ СЃС‡С‘С‚ СЃРІРµСЂС…Сѓ."""
         self._score += n
-        self._score_lbl.set_text('%d' % self._score)
+        self._score_lbl.text = '%d' % self._score
 
     def _update_mult(self, px, py, rgb):
         """РЎРµСЂРёСЏ РїРѕРїР°РґР°РЅРёР№: С‚РѕР»СЊРєРѕ СЃС‡С‘С‚С‡РёРє, Р‘Р•Р— РЅР°РґРїРёСЃРµР№ РЅР° СЌРєСЂР°РЅРµ.
@@ -1320,12 +1334,13 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         self._nmiss = 0
         self._nhit = 0
         self._attempt_recorded = False
+        self._is_new_record = False
         self.hp = 100.0
         self.max_hp = 100.0
         self._hp_regen_pts = 0          # Очки за срезы, накопленные для регена щита (+20.0 HP за 50 очков)
         self._last_cut_rgb = PERFECT_RGB   # С†РІРµС‚ РїРѕСЃР»РµРґРЅРµР№ СЃР±РёС‚РѕР№ С„РёРіСѓСЂС‹
         self._mult_lbl = None
-        self._score_lbl.set_text('0')
+        self._score_lbl.text = '0'
         self._clear_float()            # РїР»Р°РІР°СЋС‰РёРµ РЅР°РґРїРёСЃРё -- РїСЂРѕС‡СЊ
         self._clear_end()               # РЅР° С„РёРЅРёС€Рµ РїР°РЅРµР»СЊ -- РїСЂРѕС‡СЊ
         self._bar = 0.0                   # Р±Р°СЂ PERFECT-РѕРІ Рё СЂРµР¶РёРј INCREDIBLE
@@ -1389,6 +1404,9 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         denom = max(1, total_notes, int(getattr(self, '_nhit', 0)) + int(getattr(self, '_nmiss', 0)))
         quality_pct = int(round(100.0 * int(getattr(self, '_nhit', 0)) / denom))
         run_score = int(getattr(self, '_score', 0) or 0)
+        old_stats = self.progress.get_track_stats(track_key, self.difficulty)
+        self._is_new_record = (run_score > int(old_stats.get('best_score', 0))
+                               and run_score > 0)
         self.progress.record_attempt(
             track_key, self.difficulty,
             progress_pct, quality_pct,

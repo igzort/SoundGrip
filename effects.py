@@ -2292,7 +2292,7 @@ class FinishBlackHoleEffect(Widget):
             self._mesh.vertices = verts
         self.canvas['u_resolution'] = [float(self.width), float(self.height)]
         self.canvas['u_touch_pos'] = [float(self.center_x), float(self.center_y)]
-        self.canvas['u_min_radius'] = float(FIG_R * 1.15)
+        self.canvas['u_min_radius'] = float(22.5 * max(0.5, float(Window.height) / 600.0) * 1.15)
 
     def _update(self, dt):
         """Ежекадровое обновление таймера и uniform-ов шейдера."""
@@ -2303,7 +2303,7 @@ class FinishBlackHoleEffect(Widget):
         self.canvas['u_resolution'] = [float(self.width), float(self.height)]
         self.canvas['u_touch_pos'] = [float(self.center_x), float(self.center_y)]
         self.canvas['u_effect_timer'] = float(self._timer)
-        self.canvas['u_min_radius'] = float(FIG_R * 1.15)
+        self.canvas['u_min_radius'] = float(22.5 * max(0.5, float(Window.height) / 600.0) * 1.15)
         self.canvas.ask_update()
 
         return True

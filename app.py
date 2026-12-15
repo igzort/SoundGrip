@@ -161,6 +161,8 @@ class RhythmSlasherApp(App):
             self.root_w.remove_widget(self.game)
         if self.menu.parent is None:
             self.root_w.add_widget(self.menu)
+        self.menu.size = Window.size
+        self.menu.pos = (0, 0)
         self.menu.show(self.track)
         self.menu.set_volume(self.volume)
         # Свежая статистика после игры — обновить цифры в карточке карусели
@@ -186,6 +188,8 @@ class RhythmSlasherApp(App):
         self.menu.mode = 'tracks'
         self.menu.status = self.menu._track_status()
         self.menu._sel = -1
+        self.menu.size = Window.size
+        self.menu.pos = (0, 0)
         self.menu.rebuild()
         if getattr(self.menu, '_track_carousel', None) is not None:
             self.menu._track_carousel.refresh_stats()

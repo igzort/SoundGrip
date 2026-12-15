@@ -346,11 +346,13 @@ class TrackCarouselView(FloatLayout):
     def _relayout(self, *args):
         """Пересчитать геометрию карточки и положение стрелок.
 
-        Размер берётся из актуальных self.width / self.height, поэтому
-        при изменении размера окна всё остаётся привязано к реальным
-        координатам (а не к стартовым 800x600).
+        View всегда прижат к актуальному размеру окна; геометрия карточки
+        и стрелок считается от реальных Window.width / Window.height
+        (а не от зафиксированных стартовых 800x600).
         """
-        W, H = self.width, self.height
+        self.size = Window.size
+        self.pos = (0, 0)
+        W, H = Window.width, Window.height
         cx = W * 0.5
         card_w = min(W * 0.64, 540)
         card_h = max(H * 0.43, 280)
@@ -520,6 +522,12 @@ class TrackCarouselView(FloatLayout):
         if touch.button == 'scrollup':
             self.step_track(-1)
             return True
+        # Клик по области карточки текущего трека (актуальные координаты
+        # после _relayout) — дочерние кнопки (сложность / ИГРАТЬ) отрабатываются
+        # стандартной диспетчеризацией super().
+        if self.card is not None and self.card.collide_point(touch.x, touch.y):
+            return super().on_touch_down(touch)
+
         # Явная проверка клика мышью по неоновым стрелкам перелистывания:
         # хитбокс кнопки с запасом ±14 px, срабатывание только для
         # видимой (активной) стрелки.

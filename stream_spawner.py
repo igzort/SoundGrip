@@ -14,9 +14,11 @@ STREAM_SPACING_PX.
 import math
 import random
 
+from kivy.core.window import Window
+
 STREAM_WINDOWS = {'blue-marine': (32.0, 42.0), 'blue_marine': (32.0, 42.0)}
 STREAM_SPEED = 315.0        # постоянная скорость лидера и всего ряда (пикселей в секунду)
-STREAM_SPACING_PX = 80.0    # фиксированное расстояние между соседними сферами в ряду (пиксели)
+STREAM_SPACING_PX = 68.0     # фиксированное расстояние между соседними сферами в ряду (пиксели)
 STREAM_WAVE_GAP = 0.75      # пауза после улёта хвоста волны до старта следующей волны (секунды)
 STREAM_WAVE_OVERLAP_DT = 0.35  # нахлёст волн: следующая пара начинает вылезать с краёв, пока хвост текущей пары ещё дорезается (секунды)
 
@@ -199,7 +201,7 @@ class StreamSpawner:
         return (pa[0] + frac * (pb[0] - pa[0]),
                 pa[1] + frac * (pb[1] - pa[1]))
 
-    def _make_path_fn(self, pts, total_len, born_t):
+    def _make_path_fn(self, pts, total_len, born_t, speed=STREAM_SPEED):
         """Замыкание позиции сферы в момент now.
 
         dist = (now - born_t) * STREAM_SPEED, поэтому скорость каждой
@@ -208,7 +210,7 @@ class StreamSpawner:
         step_px = _STEP_PX
 
         def fn(now):
-            dist = (now - born_t) * STREAM_SPEED
+            dist = (now - born_t) * speed
             return self._pos_by_dist(pts, total_len, step_px, dist)
 
         return fn
@@ -222,52 +224,83 @@ class StreamSpawner:
         row_len — случайное число сфер в ряду (3..8).
         Возвращает момент, когда хвост ряда полностью улетает за экран.
         """
-        step_dt = STREAM_SPACING_PX / STREAM_SPEED
-        max_life = total_len / STREAM_SPEED + 0.5
-        mid_t = total_len / (2.0 * STREAM_SPEED)
+        scale = max(0.5, float(Window.height) / 600.0)
+        spacing = STREAM_SPACING_PX * scale
+        speed = STREAM_SPEED * scale
+        step_dt = spacing / speed
+        max_life = total_len / speed + 0.5
+        mid_t = total_len / (2.0 * speed)
         for i in range(row_len):
             born_t = leader_born_t + i * step_dt
             self.queue.append({
                 'spawn_t': born_t,
-                'path_fn': self._make_path_fn(pts, total_len, born_t),
+                'path_fn': self._make_path_fn(pts, total_len, born_t, speed),
                 'hit_time': born_t + mid_t,
                 'rise': mid_t,
                 'max_life': max_life,
                 'rgb': STREAM_STAR_RGB,
             })
-        return leader_born_t + (row_len - 1) * step_dt + total_len / STREAM_SPEED
+        return leader_born_t + (row_len - 1) * step_dt + total_len / speed
 
     def _schedule_wave(self, t_now, w, h):
-        """Одна волна: одиночный ряд или двойной скрещивающийся ряд.
+        """Одна волна: 2–4 скрещивающихся ряда в одной случайной точке.
 
-        Тип волны выбирается случайно. Количество сфер в каждом ряду —
-        случайно от 3 до 8. Кольцо исчезает сразу после прохода последней
-        сферы через точку кольца (середина траектории для単行,
-        точка скрещивания для двойной волны).
+        Все лидеры приходят в cross_pt одновременно. Углы касательных в
+        cross_pt у любых двух рядов отличаются минимум на 45°. Количество
+        сфер в каждом ряду — случайно от 3 до 8. Кольцо исчезает сразу
+        после прохода последней сферы самого длинного ряда через cross_pt.
         """
+        scale = max(0.5, float(h) / 600.0)
+        speed = STREAM_SPEED * scale
+        spacing = STREAM_SPACING_PX * scale
+        step_dt = spacing / speed
         step_px = _STEP_PX
-        step_dt = STREAM_SPACING_PX / STREAM_SPEED
 
-        # Случайный тип волны: одиночный ряд или двойной скрещивающийся ряд
-        wave_type = random.choice(('single', 'double'))
+        cross_pt = (random.uniform(0.20, 0.80) * w,
+                    random.uniform(0.20, 0.80) * h)
+        num_rows = random.randint(2, 4)
 
-        if wave_type == 'single':
-            # --- одиночный ряд ------------------------------------------------
+        min_angle = math.radians(45.0)
+        max_attempts = 40
+
+        def tangent_angle(p0, p2):
+            """Направление движения в cross_pt (u = 0.5 дуги) = p2 - p0."""
+            return math.atan2(p2[1] - p0[1], p2[0] - p0[0])
+
+        def angle_diff(a, b):
+            d = abs(a - b) % (2.0 * math.pi)
+            return min(d, 2.0 * math.pi - d)
+
+        rows = []  # (pts, total_len, cd, p0, p2)
+        for _ in range(num_rows):
+            placed = False
+            for _ in range(max_attempts):
+                side_in = random.choice(_SIDES)
+                p0, p1, p2 = self._make_arc(w, h, cross_pt=cross_pt, side_in=side_in)
+                ang = tangent_angle(p0, p2)
+                if all(angle_diff(ang, tangent_angle(r[3], r[4])) >= min_angle
+                       for r in rows):
+                    pts, total_len, cd = self._sample_uniform_path(
+                        p0, p1, p2, step_px, cross_pt=cross_pt)
+                    rows.append((pts, total_len, cd, p0, p2))
+                    placed = True
+                    break
+            if not placed:
+                break  # оставить набранные 2–3 ряда
+
+        if not rows:
+            # Фолбэк: одиночный ряд (теоретически недостижим при num_rows >= 2).
             side_in = random.choice(_SIDES)
             p0, p1, p2 = self._make_arc(w, h, cross_pt=None, side_in=side_in)
             pts, total_len, _ = self._sample_uniform_path(p0, p1, p2, step_px)
             row_len = random.randint(3, 8)
-
             leader_born = t_now
             self._schedule_row(pts, total_len, leader_born, row_len)
-
-            # Кольцо в середине траектории
             mid_idx = len(pts) // 2
             ring_x, ring_y = pts[mid_idx]
             mid_dist = total_len * 0.5
-            first_pass_t = leader_born + mid_dist / STREAM_SPEED
-            tail_pass_t = leader_born + (row_len - 1) * step_dt + mid_dist / STREAM_SPEED
-
+            first_pass_t = leader_born + mid_dist / speed
+            tail_pass_t = leader_born + (row_len - 1) * step_dt + mid_dist / speed
             self.wave_idx += 1
             self.next_wave_t = tail_pass_t
             self._rings.append({
@@ -276,47 +309,29 @@ class StreamSpawner:
                 'start_t': first_pass_t - 0.50,
                 'end_t': tail_pass_t,
             })
-        else:
-            # --- двойной скрещивающийся ряд -----------------------------------
-            cross_pt = (random.uniform(0.32, 0.68) * w,
-                        random.uniform(0.32, 0.68) * h)
-            side_a = random.choice(_SIDES)
-            side_b = random.choice([s for s in _SIDES if s != side_a])
-            p0a, p1a, p2a = self._make_arc(w, h, cross_pt=cross_pt, side_in=side_a)
-            p0b, p1b, p2b = self._make_arc(w, h, cross_pt=cross_pt, side_in=side_b)
-            pts_a, len_a, cd_a = self._sample_uniform_path(
-                p0a, p1a, p2a, step_px, cross_pt=cross_pt)
-            pts_b, len_b, cd_b = self._sample_uniform_path(
-                p0b, p1b, p2b, step_px, cross_pt=cross_pt)
+            return
 
-            row_len_a = random.randint(3, 8)
-            row_len_b = random.randint(3, 8)
+        row_lens = [random.randint(3, 8) for _ in rows]
+        max_cd = max(r[2] for r in rows)
 
-            # Оба лидера (i = 0) обязаны прийти в cross_pt одновременно:
-            #   cd_a / STREAM_SPEED + leader1_born == cd_b / STREAM_SPEED + leader2_born
-            leader1_born = t_now
-            leader2_born = t_now + (cd_a - cd_b) / STREAM_SPEED
+        # Лидеры всех рядов приходят в cross_pt одновременно:
+        # leader_born_i = t_now + (max_cd - cd_i) / STREAM_SPEED
+        for (pts, total_len, cd, p0, p2), row_len in zip(rows, row_lens):
+            leader_born = t_now + (max_cd - cd) / speed
+            self._schedule_row(pts, total_len, leader_born, row_len)
 
-            self._schedule_row(pts_a, len_a, leader1_born, row_len_a)
-            self._schedule_row(pts_b, len_b, leader2_born, row_len_b)
+        first_cross_t = t_now + max_cd / speed
+        # Последняя сфера самого длинного ряда проходит cross_pt.
+        tail_cross_t = first_cross_t + (max(row_lens) - 1) * step_dt
 
-            self.wave_idx += 1
-            # Момент прилёта первого шара (лидера) в точку пересечения.
-            first_cross_t = leader1_born + (cd_a / STREAM_SPEED)
-            # Последняя сфера каждого ряда проходит точку скрещивания cross_pt.
-            tail_cross_t_a = first_cross_t + (row_len_a - 1) * step_dt
-            tail_cross_t_b = leader2_born + (cd_b / STREAM_SPEED) + (row_len_b - 1) * step_dt
-            tail_cross_t = max(tail_cross_t_a, tail_cross_t_b)
-            # Следующая волна начинается в момент прохода последней сферы
-            # через зелёное кольцо.
-            self.next_wave_t = tail_cross_t
-            # Маркер прицельного кольца в точке пересечения рядов.
-            self._rings.append({
-                'x': cross_pt[0],
-                'y': cross_pt[1],
-                'start_t': first_cross_t - 0.50,
-                'end_t': tail_cross_t,
-            })
+        self.wave_idx += 1
+        self.next_wave_t = tail_cross_t
+        self._rings.append({
+            'x': cross_pt[0],
+            'y': cross_pt[1],
+            'start_t': first_cross_t - 0.50,
+            'end_t': tail_cross_t,
+        })
 
     # ------------------------------------------------------------------- update
     def update(self, now, w, h, map_name, track_title, spawn_sphere_cb):
@@ -373,7 +388,7 @@ class StreamSpawner:
 
         fade_in = 0.25
         fade_out = 0.20
-        radius = 49.0
+        radius = 42.0 * max(0.5, float(Window.height) / 600.0)
         for ring in self._rings:
             x, y = ring['x'], ring['y']
             start_t, end_t = ring['start_t'], ring['end_t']
