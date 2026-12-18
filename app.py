@@ -194,6 +194,10 @@ class RhythmSlasherApp(App):
         if getattr(self.menu, '_track_carousel', None) is not None:
             self.menu._track_carousel.refresh_stats()
         self.menu.set_volume(self.volume)
+        # Активировать меню и снять блокировку касаний, чтобы ввод работал
+        # сразу после возврата через кнопку «Выбор уровня» (режим 'tracks' сохраняется).
+        self.menu.active = True
+        self.menu._touch_lock_until = 0.0
 
     def start_game(self, track):
         """РќРѕРІР°СЏ РёРіСЂР° / РІС‹Р±СЂР°РЅРЅС‹Р№ С‚СЂРµРє: РєР°СЂС‚Р° РµСЃС‚СЊ -> РёРіСЂР°РµРј, РЅРµС‚ -> СЃРѕР±РµСЂС‘Рј."""

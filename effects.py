@@ -2460,3 +2460,340 @@ class HyperspaceBgEffect(Widget):
             return
         self._build_mesh()
         self.canvas['u_resolution'] = [float(self.width), float(self.height)]
+
+
+MENU_SPACE_FS = '''$HEADER$
+uniform vec2 u_resolution;   // размер экрана в пикселях
+uniform float u_time;        // время, сек
+uniform vec2 u_planet_rot;   // поворот планеты мышью (pitch, yaw)
+uniform vec2 u_ast_rot;      // поворот астероида мышью (pitch, yaw)
+uniform vec2 u_ring_rot;     // поворот плоскости колец (pitch, yaw)
+
+varying vec2 v_uv;
+
+/* Объёмный астероид: скальный обломок в стиле Risk of Rain 2, 3D SDF + ray marching */
+float sdAsteroid(vec3 p) {
+    /* вращение точки луча: управление мышкой + медленный автоповорот */
+    vec2 ar = u_ast_rot + vec2(u_time * 0.12, u_time * 0.08);
+    float c1 = cos(ar.x), s1 = sin(ar.x);
+    float c2 = cos(ar.y), s2 = sin(ar.y);
+    vec3 p1 = vec3(p.x, c1 * p.y - s1 * p.z, s1 * p.y + c1 * p.z);
+    vec3 p2 = vec3(c2 * p1.x + s2 * p1.z, p1.y, -s2 * p1.x + c2 * p1.z);
+    p = p2;
+
+    /* асимметричный скальный обломок */
+    float baseR = 0.080;
+    float d = length(p / vec3(1.32, 0.88, 1.04)) - baseR;
+
+    /* 2 октавы 3D-волн — рельеф скальных сколов */
+    d += 0.014 * sin(p.x * 26.0 + p.y * 19.0) * cos(p.z * 23.0)
+       + 0.006 * cos(p.x * 52.0 - p.z * 47.0) * sin(p.y * 44.0)
+       - 0.0055 * abs(sin(p.x * 38.0 - p.y * 31.0) * cos(p.z * 34.0));
+
+    /* 2 кратера с приподнятым ободком и более глубокой чашей */
+    vec3 crater1 = normalize(vec3(-0.5, 0.45, 0.74)) * baseR;
+    vec3 crater2 = normalize(vec3(0.62, -0.35, 0.69)) * baseR;
+    d -= smoothstep(0.042, 0.0, length(p - crater1)) * 0.018;
+    d -= smoothstep(0.032, 0.0, length(p - crater2)) * 0.014;
+
+
+
+    return d;
+}
+
+void main(void) {
+    float resY = max(u_resolution.y, 1.0);
+    vec2 uv = (v_uv * u_resolution) / resY;
+    float aspect = u_resolution.x / resY;
+
+    vec3 col = vec3(0.0);
+    float alpha = 0.0;
+
+    vec3 lightDir = normalize(vec3(-0.65, 0.55, 0.52));  // Солнце слева-сверху
+
+    /* ================= Object 1 — Сатурн справа сверху ================= */
+    vec2 pCenter = vec2(aspect * 0.82, 0.70);
+    float pRad = 0.125;
+    vec2 lp = uv - pCenter;
+    float dPlanet = length(lp);
+    float pSoft = 1.0 - smoothstep(pRad - 0.002, pRad, dPlanet);
+
+    /* Единая 3D-ориентация Сатурна: фиксированный наклон оси 27° (Z) и -0.36 (X) + вращение вокруг оси */
+    float spin = u_planet_rot.x + u_time * 0.08;
+    const float tiltX = -0.36;
+    const float tiltZ = 0.4712;  // 27° в радианах
+    float cx = cos(tiltX), sx = sin(tiltX);
+    float cz = cos(tiltZ), sz = sin(tiltZ);
+
+    vec3 planetCol = vec3(0.0);
+    if (pSoft > 0.0) {
+        vec2 rpNorm = lp / pRad;
+        float z = sqrt(max(0.0, 1.0 - dot(rpNorm, rpNorm)));
+        vec3 nWorld = normalize(vec3(rpNorm.x, rpNorm.y, z));
+
+        /* Обратные повороты: мировую нормаль в локальную систему планеты
+           (-tiltZ, затем -tiltX, затем spin вокруг Y), чтобы полосы и вращение
+           шли строго вдоль плоскости колец */
+        float cs = cos(spin), ss = sin(spin);
+        vec3 n1 = vec3(cz * nWorld.x + sz * nWorld.y, -sz * nWorld.x + cz * nWorld.y, nWorld.z);
+        vec3 n2 = vec3(n1.x, cx * n1.y + sx * n1.z, -sx * n1.y + cx * n1.z);
+        vec3 nLocal = normalize(vec3(cs * n2.x + ss * n2.z, n2.y, -ss * n2.x + cs * n2.z));
+
+        /* Освещение в мировых координатах */
+        float ndotl = dot(nWorld, lightDir);
+
+        /* Детализация атмосферы по локальным координатам */
+        float lat = nLocal.y;
+        float lon = atan(nLocal.x, nLocal.z);
+
+        /* Две гармоники турбулентности облачных потоков */
+        float turb1 = 0.05 * sin(lon * 3.0 + lat * 5.0 + u_time * 0.15);
+        float turb2 = 0.03 * sin(lon * 7.0 - lat * 3.0 - u_time * 0.10 + 1.7);
+
+        /* 3 атмосферных пояса по широте */
+        float cBand = 0.5 * (1.0 + sin(lat * 3.1415926 * 2.0));
+        float cSand = 0.5 * (1.0 + sin(lat * 3.1415926 * 4.0 + 1.5));
+        float cLight = 0.5 * (1.0 + sin(lat * 3.1415926 * 6.0 + 2.8));
+
+        /* Палитра Сатурна: кремово-бежевый, светло-песочный, светло-золотистый */
+        vec3 cBandCol = vec3(0.97, 0.93, 0.83);  // кремово-бежевый
+        vec3 cSandCol = vec3(0.92, 0.84, 0.68);  // светло-песочный
+        vec3 cLightCol = vec3(0.90, 0.82, 0.62);  // светло-золотистый
+
+        /* Овальный вихрь-шторм в южном полушарии (lat + 0.28) */
+        float storm = exp(-((lon - 1.0) * (lon - 1.0) + (lat + 0.28) * (lat + 0.28)) * 12.0);
+
+        /* Итоговая полосатость с турбулентностью и штормом */
+        float band = cBand * 0.45 + cSand * 0.30 + cLight * 0.15 + turb1 + turb2 + 0.15 * storm;
+        band = clamp(band, 0.0, 1.0);
+
+        /* Смешивание цветов поясов */
+        vec3 pBase = mix(cBandCol, cSandCol, cSand);
+        pBase = mix(pBase, cLightCol, cLight);
+
+        /* Мягкая объёмная светотень */
+        float shade = mix(0.10, 1.0, smoothstep(-0.20, 0.90, ndotl));
+
+        /* Атмосферное затемнение у края диска (limb darkening) */
+        float limbDark = 1.0 - 0.30 * pow(1.0 - max(0.0, nWorld.z), 2.0);
+        planetCol = pBase * shade * limbDark;
+
+        /* Тонкий тёплый атмосферный ободок (Fresnel) по освещённому краю диска */
+        float rimSat = pow(1.0 - max(0.0, nWorld.z), 3.0) * 0.55 * max(0.0, ndotl);
+        planetCol += vec3(0.95, 0.82, 0.60) * rimSat * limbDark;
+    }
+
+    /* ================= Кольца Сатурна (полноценный 3D-диск) ================= */
+    /* Плоскость колец жёстко привязана к экватору планеты: нормаль колец =
+       совпадает с осью полюсов планеты, кольцо наклоняется вместе с ней как единое целое. */
+    /* Ось полюсов и база колец с тем же фиксированным наклоном (Сатурн + кольцо = одно жёсткое тело) */
+    vec3 ringN = vec3(-sz * cx, cz * cx, sx);   /* Y-ось после фиксированного наклона */
+    vec3 ringT = vec3(cz, sz, 0.0);             /* X-ось после фиксированного наклона */
+    vec3 ringB = vec3(sz * sx, -cz * sx, cx);   /* Z-ось после фиксированного наклона */
+
+    /* луч камеры для этого пикселя: начало на экране, полёт в +Z */
+    vec3 ro = vec3(lp.x, lp.y, 1.5);
+    vec3 rd = vec3(0.0, 0.0, -1.0);
+
+    /* пересечение луча с 3D-плоскостью кольца (проходит через центр планеты) */
+    float denom = dot(rd, ringN);
+    float tRing = -dot(ro, ringN) / denom;
+    vec3 hitP = ro + rd * tRing;
+
+    /* ортонормированная база в плоскости колец (экватор планеты) для полярных координат (уже вычислена выше) */
+    vec2 hitP_local = vec2(dot(hitP, ringT), dot(hitP, ringB));
+    float rDist = length(hitP);
+
+    /* глубина сферы планеты в этом пикселе (передняя полусфера) */
+    float sphereZ = -10.0;
+    if (dPlanet < pRad) {
+        sphereZ = sqrt(max(0.0, pRad * pRad - dPlanet * dPlanet));
+    }
+
+    /* кольцо рисуется в диапазоне pRad*1.32 .. pRad*2.35 */
+    float ringInner = pRad * 1.32;
+    float ringOuter = pRad * 2.35;
+    float ringEdge = 0.006;
+    float ringRange = smoothstep(ringInner, ringInner + ringEdge, rDist)
+                   * (1.0 - smoothstep(ringOuter - ringEdge, ringOuter, rDist));
+
+    /* концентрические полосы + щель Кассини около 1.88 * pRad */
+    float bands = sin(rDist * 60.0) * 0.5 + 0.5;
+    float cassiniGap = 1.0 - smoothstep(1.86 * pRad, 1.88 * pRad, rDist)
+                        * (1.0 - smoothstep(1.88 * pRad, 1.90 * pRad, rDist));
+    float ringPattern = bands * cassiniGap;
+
+    /* собственное вращение кольца вокруг экватора: мягкие орбитальные дуги,
+       плывущие по кольцу со временем и импульсом u_ring_rot.x */
+    float ringAng = atan(hitP_local.y, hitP_local.x) + u_time * 0.25 + u_ring_rot.x;
+    float ringOrbit = 0.88 + 0.12 * sin(ringAng * 3.0 + rDist * 90.0);
+    ringPattern *= ringOrbit;
+
+    /* тень шара планеты на задней половине кольца */
+    vec2 light2D = normalize(lightDir.xy);
+    vec2 shadowAxis = vec2(-light2D.y, light2D.x);
+    float along = dot(hitP.xy / pRad, light2D);
+    float off = abs(dot(hitP.xy / pRad, shadowAxis));
+    float inShadow = smoothstep(0.25, 0.75, along) * smoothstep(1.25, 1.0, off);
+    float ringShadow = mix(1.0, 0.25, inShadow);
+
+    vec3 ringCol = vec3(0.90, 0.80, 0.62);  // светлое золотистое кольцо Сатурна
+
+    /* hitP.z < sphereZ — кольцо за планетой (перекрыто);
+       hitP.z >= sphereZ — кольцо перед планетой (рисуется поверх) */
+    float ringBehind = step(hitP.z, sphereZ);   /* 1 когда hitP.z <= sphereZ */
+    float ringAhead  = step(sphereZ, hitP.z);   /* 1 когда hitP.z >= sphereZ */
+
+    /* альфа кольца: передняя часть — ярче, задняя — приглушённая тенью */
+    float ringAlphaFront = ringRange * ringPattern * ringAhead * 0.78;
+    float ringAlphaBack  = ringRange * ringPattern * ringBehind * ringShadow * 0.40;
+    float ringAlpha = ringAlphaFront + ringAlphaBack;
+
+    /* ================= Object 2 — Астероид слева ================= */
+    vec2 aCenter = vec2(aspect * 0.24, 0.36);
+    vec2 da = uv - aCenter;
+
+    float astAlpha = 0.0;
+    vec3 astCol = vec3(0.0);
+    vec3 ro_ast = vec3(da.x, da.y, -1.5);  // начало луча в пикселе, за экраном
+    vec3 rd_ast = normalize(vec3(0.0, 0.0, 1.0));  // луч летит в +Z
+    float tMarch = 0.0;
+    bool hit = false;
+    for (int i = 0; i < 36; i++) {
+        vec3 p = ro_ast + rd_ast * tMarch;
+        float d = sdAsteroid(p);
+        if (d < 0.002) {
+            hit = true;
+            break;
+        }
+        tMarch += 0.7 * d;
+        if (tMarch > 3.0) break;
+    }
+
+    if (hit) {
+        vec3 pHit = ro_ast + rd_ast * tMarch;
+        /* Точная нормаль через градиент sdAsteroid */
+        vec2 e = vec2(0.002, 0.0);
+        vec3 n = normalize(vec3(
+            sdAsteroid(pHit + e.xyy) - sdAsteroid(pHit - e.xyy),
+            sdAsteroid(pHit + e.yxy) - sdAsteroid(pHit - e.yxy),
+            sdAsteroid(pHit + e.yyx) - sdAsteroid(pHit - e.yyx)
+        ));
+        /* Освещение астероида: стилизованный RoR2-подобный свет (3 тона + контровой блик) */
+        vec3 nAst = n;
+        float ndl = dot(nAst, lightDir);
+        float tShadow = smoothstep(-0.10, 0.10, ndl);  // глубокая тень -> средний тон
+        float tLight  = smoothstep(0.50, 0.70, ndl);   // средний тон -> яркая грань
+        vec3 colDeep  = vec3(0.06, 0.10, 0.18);        // глубокая холодная тень
+        vec3 colMid   = vec3(0.40, 0.44, 0.52);        // средний тон камня
+        vec3 colBright= vec3(0.94, 0.96, 0.98);        // яркая освещённая грань
+        astCol = mix(colDeep, colMid, tShadow);
+        astCol = mix(astCol, colBright, tLight);
+        /* лёгкий контровой блик по краю */
+        float rim = pow(1.0 - max(dot(nAst, -rd), 0.0), 3.0);
+        astCol += rim * 0.30 * vec3(1.0, 0.94, 0.88);
+        astCol *= 0.94 + 0.06 * fract(sin(dot(floor(pHit * 180.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+
+        astAlpha = 1.0;
+    }
+
+    /* ================= Композитинг: дальше -> ближе, premultiplied alpha ================= */
+    /* Задняя часть кольца — за диском планеты */
+    {
+        float cover = ringAlphaBack * (1.0 - alpha);
+        col += ringCol * cover;
+        alpha = min(1.0, alpha + cover);
+    }
+    /* Диск планеты */
+    {
+        float cover = pSoft * (1.0 - alpha);
+        col += planetCol * cover;
+        alpha = min(1.0, alpha + cover);
+    }
+    /* Астероид слева */
+    {
+        float cover = astAlpha * (1.0 - alpha);
+        col += astCol * cover;
+        alpha = min(1.0, alpha + cover);
+    }
+    /* Передняя часть кольца — поверх планеты */
+    {
+        float cover = ringAlphaFront * (1.0 - alpha);
+        col += ringCol * cover;
+        alpha = min(1.0, alpha + cover);
+    }
+
+    if (alpha > 0.0) {
+        col = col / alpha;
+    }
+    gl_FragColor = vec4(col * alpha, alpha);
+}
+'''
+
+
+class MenuSpaceBgEffect(Widget):
+    """Фоновое меню в стиле Risk of Rain 2: газовая планета с кольцом
+    справа и пояс астероидов слева, уходящий в перспективу к левому
+    верхнему углу. Спокойные матовые тона без кислотного неона.
+    Пустота прозрачна (premultiplied alpha), сквозь неё виден космос
+    и звёзды главного меню."""
+
+    def __init__(self, **kwargs):
+        self._mesh = None
+        self._start = Clock.get_boottime()
+        self.size_hint = (None, None)
+        self.planet_rot = [0.0, 0.0]
+        self.ast_rot = [0.0, 0.0]
+        self.ring_rot = [-0.38, 0.28]
+        super().__init__(**kwargs)
+        self.canvas = RenderContext(
+            vs=HYPERSPACE_VS,
+            fs=MENU_SPACE_FS,
+            use_parent_projection=True,
+            use_parent_modelview=True,
+        )
+        if not self.canvas.shader.success:
+            print("MenuSpaceBgEffect shader compile failed")
+        self._build_mesh()
+        self.bind(pos=self.on_size)
+        Clock.schedule_interval(self._tick, 1.0 / 60.0)
+
+    def _build_mesh(self):
+        """Полноэкранный квад под размер виджета (вершины — обычный Python list)."""
+        if self.canvas is None:
+            return
+        w = float(self.width)
+        h = float(self.height)
+        verts = [
+            0.0, 0.0, 0.0, 0.0,
+            w, 0.0, 1.0, 0.0,
+            w, h, 1.0, 1.0,
+            0.0, h, 0.0, 1.0,
+        ]
+        if self._mesh is None:
+            with self.canvas:
+                self._mesh = Mesh(
+                    vertices=verts,
+                    indices=[0, 1, 2, 0, 2, 3],
+                    fmt=[(b'vPosition', 2, 'float'), (b'vTexCoords0', 2, 'float')],
+                    mode='triangles',
+                )
+        else:
+            self._mesh.vertices = verts
+        self.canvas['u_resolution'] = [float(self.width), float(self.height)]
+        self.canvas['u_time'] = 0.0
+
+    def _tick(self, dt):
+        self.canvas['u_time'] = float(Clock.get_boottime() - self._start)
+        self.canvas['u_resolution'] = [float(self.width), float(self.height)]
+        self.canvas['u_planet_rot'] = [float(self.planet_rot[0]), float(self.planet_rot[1])]
+        self.canvas['u_ast_rot'] = [float(self.ast_rot[0]), float(self.ast_rot[1])]
+        self.canvas['u_ring_rot'] = [float(self.ring_rot[0]), float(self.ring_rot[1])]
+        self.canvas.ask_update()
+
+    def on_size(self, *args):
+        """Пересоздать вершины квада при изменении размера виджета."""
+        if self.canvas is None:
+            return
+        self._build_mesh()
+        self.canvas['u_resolution'] = [float(self.width), float(self.height)]

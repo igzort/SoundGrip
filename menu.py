@@ -12,7 +12,7 @@ Esc — назад (из подменю в главное, из главного
 """
 from kivy.core.window import Window
 from kivy.core.text import Label as CoreLabel
-from kivy.graphics import Color, Rectangle, Line, Ellipse, InstructionGroup
+from kivy.graphics import Color, Rectangle, Line, Ellipse, InstructionGroup, Triangle
 from kivy.clock import Clock
 from kivy.animation import Animation
 
@@ -30,10 +30,14 @@ import math
 import random
 import time
 import os
+import ctypes
+import sys
 import struct
 import tempfile
 import wave
 from constants import DEV_MODE
+from progress_store import apply_display_mode
+from effects import MenuSpaceBgEffect
 
 import tracks as tracklib
 
@@ -357,9 +361,16 @@ class MenuWidget(FloatLayout):
         self._sel = -1          # -1 = клавиатурный выбор не активен (сенсорный экран)
         self._touch_lock_until = 0.0   # кулдаун защиты от сквозного клика (сек)
         self._neon_squares = []        # квадратные неоновые кнопки (offset / scale)
+        self._drag_target = None       # 'planet' | 'ring' | 'ast' | None
+        self._drag_last = (0.0, 0.0)
+        self._planet_vel = [0.0, 0.0]
+        self._ring_vel = [0.0, 0.0]
+        self._ast_vel = [0.0, 0.0]
 
         Window.bind(on_key_down=self._on_key)
         Window.bind(size=self._on_window_resize)
+        self._space_bg = MenuSpaceBgEffect(size=Window.size, pos=(0, 0), size_hint=(None, None))
+        self.add_widget(self._space_bg, index=len(self.children))
         self.rebuild()
 
         # --- виртуальные часы для неоновой пульсации заголовка ---
@@ -368,12 +379,33 @@ class MenuWidget(FloatLayout):
         self._about_textures = None
         self._redraw_bg()
 
+        # скрыть системную стрелку Windows при запуске меню (нет двойных стрелок)
+        self._set_win_cursor(False)
+
+    def _set_win_cursor(self, visible: bool) -> None:
+        """Жёстко скрыть/показать системную стрелку Windows через WinAPI.
+
+        Window.show_cursor = False сбрасывается SDL2 при переходе в
+        фуллскрин и обратно, поэтому гасим счётчик ShowCursor() до конца.
+        """
+        if sys.platform.startswith('win'):
+            if visible:
+                while ctypes.windll.user32.ShowCursor(True) < 0:
+                    pass
+            else:
+                while ctypes.windll.user32.ShowCursor(False) >= 0:
+                    pass
+        Window.show_cursor = visible
+
     def _on_window_resize(self, *args):
         """При изменении размера окна (в т.ч. фуллскрин <-> окно) прижать меню
         к новому размеру экрана и перестроить, если меню отображается."""
         self.size = Window.size
         self.pos = (0, 0)
         self._redraw_bg()
+        if getattr(self, '_space_bg', None) is not None:
+            self._space_bg.size = Window.size
+            self._space_bg.pos = (0, 0)
         if self.parent is not None:
             self.rebuild()
 
@@ -392,12 +424,12 @@ class MenuWidget(FloatLayout):
 
         self._title_group = InstructionGroup()
         # --- крупный заголовок игры "SOUNDGRIP" (верх экрана) ---
-        self._title_cl = CoreLabel(text='SOUNDGRIP', font_size=_sc(54 * scale), bold=True)
+        self._title_cl = CoreLabel(text='SOUNDGRIP', font_size=54.0 * scale, bold=True)
         self._title_cl.refresh()
         self._title_tex = self._title_cl.texture
         self._title_size = self._title_tex.size
         self._title_pos = (Window.width * 0.5 - self._title_size[0] * 0.5,
-                           Window.height * 0.88)
+                           Window.height * 0.83)
 
         # --- постоянное яркое неоновое glow-свечение заголовка (контур) ---
         self._title_group.add(Color(*COL_NEON_CYAN))
@@ -421,12 +453,12 @@ class MenuWidget(FloatLayout):
             self.menu_stars.append({
                 'x': random.uniform(0, Window.width),
                 'y': random.uniform(0, Window.height),
-                'size': random.uniform(_sc(3.5 * scale), _sc(6.0 * scale)),
+                'size': random.uniform(1.0, 2.4),
                 'speed': random.uniform(2.0, 8.0),
                 'color': random.choice([
-                    (0.4, 0.9, 1.0, 0.6),   # мягкий бирюзовый
-                    (0.6, 1.0, 0.6, 0.6),   # неон-лайн
-                    (0.9, 0.9, 1.0, 0.6),   # бледный белый
+                    (0.4, 0.9, 1.0, 0.3),   # мягкий бирюзовый
+                    (0.6, 1.0, 0.6, 0.3),   # неон-лайн
+                    (0.9, 0.9, 1.0, 0.3),   # бледный белый
                 ]),
             })
 
@@ -436,6 +468,7 @@ class MenuWidget(FloatLayout):
     def show(self, track=None):
         """Вернуться в главное меню (вызывается из main.py show_menu)."""
         self.active = True
+        self._set_win_cursor(False)
         self.mode = 'main'
         self._sel = -1
         self.status = self._track_status()
@@ -443,6 +476,7 @@ class MenuWidget(FloatLayout):
 
     def hide(self):
         self.active = False
+        self._set_win_cursor(True)
 
     def refresh(self, track=None, volume=None):
         if volume is not None:
@@ -480,6 +514,13 @@ class MenuWidget(FloatLayout):
         """Перестроить меню для текущего self.mode и self._rows."""
         self._redraw_bg()
         self.clear_widgets()
+        self.add_widget(self._space_bg, index=len(self.children))
+        self._space_bg.size = Window.size
+        self._space_bg.pos = (0, 0)
+        if self.mode in ('effects_stars', 'effects_neutron'):
+            self._space_bg.opacity = 0.35
+        else:
+            self._space_bg.opacity = 1.0
         self._items = []
         self._track_carousel = None
 
@@ -531,6 +572,7 @@ class MenuWidget(FloatLayout):
             self._build_scale_controls()
         elif self.mode == 'options':
             self._rows = [
+                ('Графика', self._open_graphics, None),
                 ('Звук и вибрация', self._open_sound, None),
                 ('Задержка звука', self._open_offset, None),
                 ('Масштаб', self._open_scale, None),
@@ -539,6 +581,20 @@ class MenuWidget(FloatLayout):
                 self._rows.append(('Режим: %s' % self._spawn_mode_label(), self._cycle_spawn_mode, None))
             self._rows.append(('Назад', self.back, None))
             self.status = 'Настройки'
+        elif self.mode == 'graphics':
+            # настройки графики доступны только на ПК
+            if platform == 'android':
+                self._rows = [('Назад', self._open_options, None)]
+            else:
+                self._rows = [
+                    ('Полный экран', lambda: self._set_display('fullscreen'), 'disp_fullscreen'),
+                    ('1920 × 1080',  lambda: self._set_display('1920x1080'),  'disp_1920x1080'),
+                    ('1600 × 900',   lambda: self._set_display('1600x900'),   'disp_1600x900'),
+                    ('1280 × 720',   lambda: self._set_display('1280x720'),   'disp_1280x720'),
+                    ('960 × 600',    lambda: self._set_display('960x600'),    'disp_960x600'),
+                    ('Назад',        self._open_options, None),
+                ]
+            self.status = 'Графика'
         elif self.mode == 'tracks':
             self._rows = [('Назад', self.back, None)]
             self.status = self._track_status()
@@ -572,6 +628,7 @@ class MenuWidget(FloatLayout):
                 'effects_stars': 'ЭФФЕКТЫ ЗВЁЗД',
                 'effects_neutron': 'НЕЙТРОННАЯ ЗВЕЗДА',
                 'options': 'НАСТРОЙКИ',
+                'graphics': 'ГРАФИКА',
                 'sound': 'ЗВУК И ВИБРАЦИЯ',
                 'offset': 'ЗАДЕРЖКА ЗВУКА',
                 'scale': 'МАСШТАБ',
@@ -603,14 +660,19 @@ class MenuWidget(FloatLayout):
                 self.add_widget(self._submenu_title)
 
         # --- создаём пункты ---
-        start_y = Window.height * 0.44 + len(self._rows) * 56 * scale * 0.5
+        start_y = min(Window.height * 0.65, Window.height * 0.44 + len(self._rows) * 56 * scale * 0.5)
         for i, row in enumerate(self._rows):
             text = row[0]
             action = row[1]
             fx_kind = row[2] if len(row) > 2 else None
             mi = MenuItem(text=text)
             if fx_kind is not None:
-                mi.set_fx(fx_kind, self._fx_active.get(fx_kind, False))
+                if self.mode == 'graphics':
+                    # неоновый квадратик горит напротив активного разрешения
+                    cur_mode = self.progress.get_display_mode() if self.progress is not None else 'fullscreen'
+                    mi.set_fx(fx_kind, 'disp_' + cur_mode == fx_kind)
+                else:
+                    mi.set_fx(fx_kind, self._fx_active.get(fx_kind, False))
             tw, th = mi._texture.size
             mi.size = (tw, th)
             cx = Window.width * 0.5
@@ -671,6 +733,12 @@ class MenuWidget(FloatLayout):
             for i, mi in enumerate(self._items):
                 kind = self._rows[i][2] if i < len(self._rows) else None
                 mi.set_selected(kind is not None and bool(self._fx_active.get(kind, False)))
+        elif self.mode == 'graphics':
+            # неоном горит строка текущего активного разрешения
+            cur_mode = self.progress.get_display_mode() if self.progress is not None else 'fullscreen'
+            for i, mi in enumerate(self._items):
+                kind = self._rows[i][2] if i < len(self._rows) else None
+                mi.set_selected(kind is not None and kind == 'disp_' + cur_mode)
         elif self._sel >= 0:
             self.select(self._sel)
         else:
@@ -782,6 +850,22 @@ class MenuWidget(FloatLayout):
         self.status = 'Настройки'
         self._sel = -1
         self.rebuild()
+
+    def _open_graphics(self):
+        """Экран настроек графики: выбор режима отображения (только ПК)."""
+        if platform == 'android':
+            return
+        self.mode = 'graphics'
+        self.status = 'Графика'
+        self._sel = -1
+        self.rebuild()
+
+    def _set_display(self, mode_key):
+        """Сохранить выбранный режим экрана и применить его."""
+        if self.progress is not None:
+            self.progress.set_display_mode(mode_key)
+        apply_display_mode(mode_key)
+        Clock.schedule_once(lambda _dt: self._on_window_resize(), 0.05)
 
     def _open_about(self):
         """Экран «Об игре»: текст информации + кнопка «Назад»."""
@@ -1168,7 +1252,8 @@ class MenuWidget(FloatLayout):
                 self.move(+1)
                 return True
             if key == KEY_ESC:
-                self.back()
+                if self.mode != 'main':
+                    self.back()
                 return True
             if key in KEY_ENTER or key == 32:  # Enter или Space
                 self.activate()
@@ -1205,6 +1290,21 @@ class MenuWidget(FloatLayout):
         # стандартные виджеты Kivy (Slider, Switch) получают касание первыми
         if super().on_touch_down(touch):
             return True
+        # интерактивное вращение Сатурна / астероида мышкой
+        h = max(Window.height, 1.0)
+        aspect = Window.width / h
+        ux = touch.x / h
+        uy = touch.y / h
+        d_sat = math.hypot(ux - aspect * 0.82, uy - 0.70)
+        d_ast = math.hypot(ux - aspect * 0.24, uy - 0.36)
+        if d_sat < 0.28:
+            self._drag_target = 'planet' if d_sat < 0.13 else 'ring'
+            self._drag_last = (touch.x, touch.y)
+            return True
+        elif d_ast < 0.16:
+            self._drag_target = 'ast'
+            self._drag_last = (touch.x, touch.y)
+            return True
         # любой пункт меню (и «Назад») срабатывает мгновенно с первого касания,
         # без предварительного ховера — с запасом хитбокса под палец.
         pad = _sc(24.0)
@@ -1215,6 +1315,34 @@ class MenuWidget(FloatLayout):
                 self._press_menu_item(mi, i)
                 return True
         return True
+
+    def on_touch_move(self, touch):
+        if self._drag_target is None or self._space_bg is None:
+            return super().on_touch_move(touch)
+        h = max(Window.height, 1.0)
+        dx = (touch.x - self._drag_last[0]) * 0.008
+        dy = (touch.y - self._drag_last[1]) * 0.008
+        self._drag_last = (touch.x, touch.y)
+        if self._drag_target in ('planet', 'ring'):
+            # вращение всей системы Сатурна вокруг своей наклонной оси (27°):
+            # проекция перемещения курсора на направление экватора
+            along = dx * math.cos(0.4712) + dy * math.sin(0.4712)
+            self._space_bg.planet_rot[0] += along
+            self._space_bg.planet_rot[0] = max(-1.15, min(1.15, self._space_bg.planet_rot[0]))
+        elif self._drag_target == 'ast':
+            self._space_bg.ast_rot[0] += dy
+            self._space_bg.ast_rot[1] += dx
+        return True
+
+    def on_touch_up(self, touch):
+        self._drag_target = None
+        self._planet_vel[0] = 0.0
+        self._planet_vel[1] = 0.0
+        self._ring_vel[0] = 0.0
+        self._ring_vel[1] = 0.0
+        self._ast_vel[0] = 0.0
+        self._ast_vel[1] = 0.0
+        return super().on_touch_up(touch)
 
     # ------------------------------------------------------------------ #
     def update(self, _dt):
@@ -1236,7 +1364,13 @@ class MenuWidget(FloatLayout):
         self.canvas.before.clear()
         with self.canvas.before:
             for star in self.menu_stars:
-                Color(*star['color'])
+                r, g, b, a = star['color']
+                # приглушить звёзды в центральной зоне вокруг меню (в 3 раза)
+                cx, cy = Window.width * 0.5, Window.height * 0.55
+                if (abs(star['x'] - cx) < Window.width * 0.35 and
+                        abs(star['y'] - cy) < Window.height * 0.40):
+                    a = a / 3.0
+                Color(r, g, b, a)
                 Ellipse(pos=(star['x'], star['y']), size=(star['size'], star['size']))
 
         # --- пульсация неонового заголовка "SOUNDGRIP" (всегда) ---
@@ -1271,3 +1405,37 @@ class MenuWidget(FloatLayout):
                              start_y - i * line_h - size[1] * 0.5),
                         size=size,
                     )
+
+        # --- серебряный курсор-стрелка (только на ПК) ---
+        if platform != 'android' and self._space_bg is not None:
+            mx, my = Window.mouse_pos
+            s = min(Window.width, Window.height) / 720.0
+            # удаляем старую группу курсора
+            if hasattr(self, '_cursor_group'):
+                self.canvas.after.remove(self._cursor_group)
+            self._cursor_group = InstructionGroup()
+            # верхняя грань стрелки — светлое серебро
+            self._cursor_group.add(Color(0.84, 0.87, 0.92, 0.96))
+            self._cursor_group.add(Triangle(
+                points=[mx, my, mx + 18 * s, my - 4 * s,
+                        mx + 11 * s, my - 9 * s]))
+            # нижняя грань стрелки — более тёмное серебро
+            self._cursor_group.add(Color(0.66, 0.70, 0.76, 0.96))
+            self._cursor_group.add(Triangle(
+                points=[mx, my, mx + 11 * s, my - 9 * s,
+                        mx + 13 * s, my - 21 * s]))
+            # тонкий светлый контур по периметру стрелки
+            self._cursor_group.add(Color(0.95, 0.98, 1.0, 0.95))
+            self._cursor_group.add(Line(
+                points=[mx, my, mx + 18 * s, my - 4 * s,
+                        mx + 11 * s, my - 9 * s, mx + 13 * s, my - 21 * s,
+                        mx, my],
+                width=1.0 * s))
+            # мягкое голубое свечение по контуру
+            self._cursor_group.add(Color(0.15, 0.85, 1.0, 0.35))
+            self._cursor_group.add(Line(
+                points=[mx, my, mx + 18 * s, my - 4 * s,
+                        mx + 11 * s, my - 9 * s, mx + 13 * s, my - 21 * s,
+                        mx, my],
+                width=2.5 * s))
+            self.canvas.after.add(self._cursor_group)

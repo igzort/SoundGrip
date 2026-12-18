@@ -27,6 +27,7 @@ import math
 import os
 import random
 import sys
+import ctypes
 import time
 
 os.environ.setdefault('KIVY_NO_ARGS', '1')
@@ -34,7 +35,12 @@ os.environ.setdefault('KIVY_NO_ARGS', '1')
 from kivy.config import Config
 Config.set('graphics', 'maxfps', '0')   # СЂРµРЅРґРµСЂ РЅР° С‡Р°СЃС‚РѕС‚Рµ РјРѕРЅРёС‚РѕСЂР° (vsync)
 from kivy.core.window import Window
+from progress_store import ProgressStore, apply_display_mode
 from kivy.utils import platform
+
+# На ПК применить сохранённый режим экрана (по умолчанию — полный экран).
+if platform != 'android':
+    apply_display_mode(ProgressStore().get_display_mode())
 from kivy.uix.label import Label
 
 # jnius РґРѕСЃС‚СѓРїРµРЅ С‚РѕР»СЊРєРѕ РЅР° Android (python-for-android); РЅР° РџРљ РёРјРїРѕСЂС‚ СѓРїР°РґС‘С‚ вЂ” С‚РёС…Рѕ РїСЂРѕРїСѓСЃРєР°РµРј.
@@ -80,8 +86,8 @@ import struct
 import tempfile
 import numpy as np
 from kivy.core.text import Label as CoreLabel
-from kivy.graphics import (Color, Line, Mesh, PopMatrix, PushMatrix, Quad, Rectangle,
-                           RenderContext, RoundedRectangle, Rotate, Scale, Translate)
+from kivy.graphics import (Color, InstructionGroup, Line, Mesh, PopMatrix, PushMatrix, Quad, Rectangle,
+                           RenderContext, RoundedRectangle, Rotate, Scale, Triangle, Translate)
 from kivy.properties import ListProperty, NumericProperty
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
@@ -247,6 +253,7 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
 
         # --- СЃРѕСЃС‚РѕСЏРЅРёРµ РёРіСЂС‹ ---
         self.state = 'ready'            # ready/playing/paused/ended/effects
+        self._cursor_group = None       # кастомный курсор (рисуется на паузе/финише)
         self._score = 0                 # РѕР±С‰РёР№ СЃС‡С‘С‚: +SCORE_PER_CUT Р·Р° С„РёРіСѓСЂСѓ
         self._combo = 0                 # СЃРµСЂРёСЏ РїРѕРїР°РґР°РЅРёР№ РїРѕРґСЂСЏРґ
         self._best_combo = 0
@@ -354,6 +361,18 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         self.load_track(track if track is not None
                         else _track_for_map(self.map_name or None))
 
+        Window.bind(size=self._on_game_window_resize)
+
+    def _on_game_window_resize(self, _win, _size):
+        """Подгонять верстку игры под окно при ресайзе / смене разрешения экрана."""
+        self.size = Window.size
+        self.pos = (0, 0)
+        if self._finish_effect:
+            self._finish_effect.size = Window.size
+        if self.state == 'ended' and self._end_root is not None:
+            self._clear_end()
+            self._build_end_panel(finish_transform=False)
+
     def _is_android_mode(self):
         return (getattr(self, 'spawn_mode', 'auto') == 'android') or (
             getattr(self, 'spawn_mode', 'auto') == 'auto' and platform == 'android'
@@ -418,10 +437,16 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
         elif key == 103 and self.state == 'playing' and not self.is_paused:
             # РєР»Р°РІРёС€Р° G -- РїРµСЂРµРјРѕС‚РєР° РЅР° 30 СЃРµРєСѓРЅРґ РґРѕ РєРѕРЅС†Р° С‚СЂРµРєР°.
             duration = float(getattr(self, 'track_duration', 0.0) or 0.0)
-            if duration > 0.0:
-                target_t = min(30.0, max(0.0, duration - 1.0))
+            win = self._stream_spawner._get_window(self.map_name, self.track_title, None)
+            if win is not None:
+                target_t = max(0.0, float(win[0]) - 3.0)
+                if duration > 0.0:
+                    target_t = min(target_t, max(0.0, duration - 1.0))
             else:
-                target_t = 30.0
+                if duration > 0.0:
+                    target_t = min(30.0, max(0.0, duration - 1.0))
+                else:
+                    target_t = 30.0
             if self._sound is not None and hasattr(self._sound, 'seek'):
                 try:
                     self._sound.seek(target_t)
@@ -1425,12 +1450,44 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
     def update(self, dt):
         # --- СЃРёСЃС‚РµРјРЅС‹Р№ РєСѓСЂСЃРѕСЂ РјС‹С€Рё РЅР° РџРљ: СЃРєСЂС‹РІР°РµРј РІРѕ РІСЂРµРјСЏ Р°РєС‚РёРІРЅРѕРіРѕ РіРµР№РјРїР»РµСЏ ---
         if platform != 'android':
-            if self.active and self.state == 'playing' and not self.is_paused:
-                if Window.show_cursor:
-                    Window.show_cursor = False
-            else:
-                if not Window.show_cursor:
-                    Window.show_cursor = True
+            if Window.show_cursor:
+                Window.show_cursor = False
+            if sys.platform.startswith('win'):
+                while ctypes.windll.user32.ShowCursor(False) >= 0:
+                    pass
+
+        # --- кастомный курсор на паузе / финише ---
+        if platform != 'android' and self.active and (self.is_paused or self.state != 'playing'):
+            mx, my = Window.mouse_pos
+            s = min(Window.width, Window.height) / 720.0
+            if self._cursor_group is not None:
+                self.canvas.after.remove(self._cursor_group)
+            self._cursor_group = InstructionGroup()
+            self._cursor_group.add(Color(0.84, 0.87, 0.92, 0.96))
+            self._cursor_group.add(Triangle(
+                points=[mx, my, mx + 18 * s, my - 4 * s,
+                        mx + 11 * s, my - 9 * s]))
+            self._cursor_group.add(Color(0.66, 0.70, 0.76, 0.96))
+            self._cursor_group.add(Triangle(
+                points=[mx, my, mx + 11 * s, my - 9 * s,
+                        mx + 13 * s, my - 21 * s]))
+            self._cursor_group.add(Color(0.95, 0.98, 1.0, 0.95))
+            self._cursor_group.add(Line(
+                points=[mx, my, mx + 18 * s, my - 4 * s,
+                        mx + 11 * s, my - 9 * s, mx + 13 * s, my - 21 * s,
+                        mx, my],
+                width=1.0 * s))
+            self._cursor_group.add(Color(0.15, 0.85, 1.0, 0.35))
+            self._cursor_group.add(Line(
+                points=[mx, my, mx + 18 * s, my - 4 * s,
+                        mx + 11 * s, my - 9 * s, mx + 13 * s, my - 21 * s,
+                        mx, my],
+                width=2.5 * s))
+            self.canvas.after.add(self._cursor_group)
+        else:
+            if self._cursor_group is not None:
+                self.canvas.after.remove(self._cursor_group)
+                self._cursor_group = None
 
         # --- РїСЂРѕРіСЂРµСЃСЃ-С‚СЂРµРєР°: С‚РѕРЅРєР°СЏ РЅРµРѕРЅРѕРІР°СЏ РїРѕР»РѕСЃРєР° РїРѕ РЅРёР¶РЅРµРјСѓ РєСЂР°СЋ СЌРєСЂР°РЅР° ---
         # РїРµСЂРµСЃС‡РёС‚С‹РІР°РµС‚СЃСЏ РєР°Р¶РґС‹Р№ РєР°РґСЂ; РїСЂРёРІСЏР·Р°РЅР° СЃС‚СЂРѕРіРѕ Рє self.x/self.y/self.width
@@ -1736,7 +1793,9 @@ class GameWidget(GameAudioPauseMixin, GameHudMixin, EffectsShowcaseMixin, FloatL
             if self.state != 'playing':
                 continue  # коллапс/конец игры — спавн новых нот остановлен
             stream_active = self._stream_spawner.update(t1, self.width, self.height, self.map_name,
-                                                        self.track_title, self._spawn_stream_sphere)
+                                                        self.track_title, self._spawn_stream_sphere,
+                                                        beat_notes=getattr(self, 'level_notes', None),
+                                                        tick_duration=getattr(self, 'tick_duration', None))
             self._stream_active = stream_active
             while (self.note_pointer < len(self.level_notes)
                    and (self.level_notes[self.note_pointer]["tick"] - self.ahead_ticks) <= current_game_tick):

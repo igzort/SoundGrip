@@ -5,6 +5,9 @@
 import json
 import os
 
+from kivy.core.window import Window
+from kivy.utils import platform
+
 DIFF_ORDER = ('easy', 'medium', 'hard')
 
 DIFF_CONFIG = {
@@ -64,6 +67,17 @@ class ProgressStore(object):
             return
         data = self._read_raw()
         data['difficulty'] = diff
+        self._write_raw(data)
+
+    def get_display_mode(self) -> str:
+        """Вернуть режим экрана ('fullscreen' по умолчанию)."""
+        data = self._read_raw()
+        return data.get('display_mode', 'fullscreen')
+
+    def set_display_mode(self, mode: str):
+        """Сохранить режим экрана в settings.json (остальные поля не затираются)."""
+        data = self._read_raw()
+        data['display_mode'] = str(mode)
         self._write_raw(data)
 
     def _track_entry(self, data, track_key):
@@ -135,3 +149,18 @@ class ProgressStore(object):
                 unlocked['hard'] = True
 
         self._write_raw(data)
+
+
+def apply_display_mode(mode: str):
+    """Применить режим экрана: 'fullscreen' — развернуть окно, 'WxH' — фиксированный размер."""
+    if platform == 'android':
+        return
+    if mode == 'fullscreen':
+        Window.fullscreen = 'auto'
+    else:
+        try:
+            w_str, h_str = str(mode).split('x', 1)
+            Window.fullscreen = False
+            Window.size = (int(w_str), int(h_str))
+        except (ValueError, TypeError):
+            Window.fullscreen = 'auto'

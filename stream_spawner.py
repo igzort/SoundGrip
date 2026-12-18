@@ -16,10 +16,20 @@ import random
 
 from kivy.core.window import Window
 
-STREAM_WINDOWS = {'blue-marine': (32.0, 42.0), 'blue_marine': (32.0, 42.0)}
+STREAM_WINDOWS = {
+    'blue-marine': [(32.0, 42.0)],
+    'blue_marine': [(32.0, 42.0)],
+    'chaoz_fantasy': [(48.0, 72.0)],
+    'chaoz fantasy': [(48.0, 72.0)],
+    'Red_13': [(40.0, 61.0), (73.0, 86.0)],
+    'red_13': [(40.0, 61.0), (73.0, 86.0)],
+    'red-13': [(40.0, 61.0), (73.0, 86.0)],
+    'red 13': [(40.0, 61.0)],
+    'sparkler': [(35.0, 53.0)],
+}
 STREAM_SPEED = 315.0        # постоянная скорость лидера и всего ряда (пикселей в секунду)
 STREAM_SPACING_PX = 68.0     # фиксированное расстояние между соседними сферами в ряду (пиксели)
-STREAM_WAVE_GAP = 0.75      # пауза после улёта хвоста волны до старта следующей волны (секунды)
+STREAM_WAVE_GAP = 1.0       # пауза между хвостом одной волны и головой следующей (секунды)
 STREAM_WAVE_OVERLAP_DT = 0.35  # нахлёст волн: следующая пара начинает вылезать с краёв, пока хвост текущей пары ещё дорезается (секунды)
 
 STREAM_STAR_RGB = (1.0, 1.0, 1.0)
@@ -42,14 +52,19 @@ class StreamSpawner:
         self.wave_idx = 0
         self.queue = []
         self.next_wave_t = 0.0
+        self._target_first_cross_t = None
         self._rings = []
         group = getattr(self, '_rings_group', None)
         if group is not None:
             group.clear()
 
     # ------------------------------------------------------------------ окно
-    def _get_window(self, map_name, track_title):
-        """Вернёт (start_t, end_t) для трека или None, если поток не активен."""
+    def _get_window(self, map_name, track_title, now=None):
+        """Вернёт активное (start_t, end_t) для трека на момент now или None.
+
+        STREAM_WINDOWS хранит для каждого трека либо одно окно (start, end),
+        либо список окон [(start, end), ...] — оба формата поддерживаются.
+        """
         candidates = []
         for nm in (track_title, map_name):
             if not nm:
@@ -60,9 +75,22 @@ class StreamSpawner:
             candidates.append(nm)
             if '/' in nm or '\\' in nm:
                 candidates.append(nm.replace('\\', '/').rsplit('/', 1)[-1])
+        raw = None
         for name in candidates:
             if name in STREAM_WINDOWS:
-                return STREAM_WINDOWS[name]
+                raw = STREAM_WINDOWS[name]
+                break
+        if raw is None:
+            return None
+        if isinstance(raw, (list, tuple)) and raw and isinstance(raw[0], (list, tuple)):
+            windows = list(raw)
+        else:
+            windows = [raw]
+        if now is None:
+            return tuple(windows[0])
+        for start_t, end_t in windows:
+            if float(start_t) <= now <= float(end_t):
+                return float(start_t), float(end_t)
         return None
 
     # ------------------------------------------------------------- геометрия
@@ -216,18 +244,20 @@ class StreamSpawner:
         return fn
 
     # ----------------------------------------------------------- планирование
-    def _schedule_row(self, pts, total_len, leader_born_t, row_len):
+    def _schedule_row(self, pts, total_len, leader_born_t, row_len, step_dt=None):
         """Один ряд: лидер + row_len - 1 прицепом с фиксированным шагом.
 
-        i-я сфера стартует на i * (STREAM_SPACING_PX / STREAM_SPEED)
-        секунд позже лидера и едет по той же таблице pts.
-        row_len — случайное число сфер в ряду (3..8).
+        i-я сфера стартует на i * step_dt секунд позже лидера и едет по той
+        же таблице pts. row_len — случайное число сфер в ряду (1..6).
+        step_dt — готовый интервал между сферами (секунды); если не задан,
+        вычисляется из STREAM_SPACING_PX / STREAM_SPEED.
         Возвращает момент, когда хвост ряда полностью улетает за экран.
         """
         scale = max(0.5, float(Window.height) / 600.0)
-        spacing = STREAM_SPACING_PX * scale
         speed = STREAM_SPEED * scale
-        step_dt = spacing / speed
+        if step_dt is None:
+            spacing = STREAM_SPACING_PX * scale
+            step_dt = spacing / speed
         max_life = total_len / speed + 0.5
         mid_t = total_len / (2.0 * speed)
         for i in range(row_len):
@@ -242,13 +272,17 @@ class StreamSpawner:
             })
         return leader_born_t + (row_len - 1) * step_dt + total_len / speed
 
-    def _schedule_wave(self, t_now, w, h):
+    def _schedule_wave(self, t_now, w, h, beat_notes=None, tick_duration=None):
         """Одна волна: 2–4 скрещивающихся ряда в одной случайной точке.
 
         Все лидеры приходят в cross_pt одновременно. Углы касательных в
-        cross_pt у любых двух рядов отличаются минимум на 45°. Количество
-        сфер в каждом ряду — случайно от 3 до 8. Кольцо исчезает сразу
-        после прохода последней сферы самого длинного ряда через cross_pt.
+        cross_pt у любых двух рядов отличаются минимум на 45°. Все ряды
+        волны имеют одинаковую случайную длину (1–6 сфер). Кольцо
+        исчезает сразу после прохода последней сферы через cross_pt.
+        При передаче beat_notes и tick_duration волна привязывается к битам
+        сетки карты: пересечение лидеров сдвигается на ближайшую ноту, а
+        шаг между сферами в ряду выравнивается под tick_duration
+        (или tick_duration * 2).
         """
         scale = max(0.5, float(h) / 600.0)
         speed = STREAM_SPEED * scale
@@ -256,9 +290,22 @@ class StreamSpawner:
         step_dt = spacing / speed
         step_px = _STEP_PX
 
+        grid_shift = 0.0
+        beat_times = None
+        if beat_notes and tick_duration:
+            g1 = float(tick_duration)
+            g2 = g1 * 2.0
+            c1 = round(step_dt / g1) * g1
+            c2 = round(step_dt / g2) * g2
+            step_dt = c1 if abs(c1 - step_dt) <= abs(c2 - step_dt) else c2
+            if step_dt <= 0.0:
+                step_dt = g1
+            beat_times = [float(n.get('tick', 0)) * g1 for n in beat_notes]
+
         cross_pt = (random.uniform(0.20, 0.80) * w,
                     random.uniform(0.20, 0.80) * h)
         num_rows = random.randint(2, 4)
+        row_len = random.randint(1, 6)
 
         min_angle = math.radians(45.0)
         max_attempts = 40
@@ -293,16 +340,38 @@ class StreamSpawner:
             side_in = random.choice(_SIDES)
             p0, p1, p2 = self._make_arc(w, h, cross_pt=None, side_in=side_in)
             pts, total_len, _ = self._sample_uniform_path(p0, p1, p2, step_px)
-            row_len = random.randint(3, 8)
-            leader_born = t_now
-            self._schedule_row(pts, total_len, leader_born, row_len)
+            row_len = random.randint(1, 6)
             mid_idx = len(pts) // 2
             ring_x, ring_y = pts[mid_idx]
             mid_dist = total_len * 0.5
-            first_pass_t = leader_born + mid_dist / speed
-            tail_pass_t = leader_born + (row_len - 1) * step_dt + mid_dist / speed
+
+            # Базовое время прихода лидера в точку пересечения (кольцо).
+            if self._target_first_cross_t is not None:
+                first_pass_t = self._target_first_cross_t
+            else:
+                first_pass_t = t_now
+
+            # Выравнивание по ближайшему биту (сдвиг не более одного тика).
+            grid_shift = 0.0
+            if beat_times:
+                nearest = min(beat_times, key=lambda b: abs(b - first_pass_t))
+                if abs(nearest - first_pass_t) <= tick_duration:
+                    grid_shift = nearest - first_pass_t
+                    first_pass_t = nearest
+
+            # Ограничение снизу: лидер не рождается уже внутри экрана.
+            min_first_pass_t = t_now + mid_dist / speed
+            if first_pass_t < min_first_pass_t:
+                first_pass_t = min_first_pass_t
+
+            leader_born = first_pass_t - mid_dist / speed
+            self._schedule_row(pts, total_len, leader_born, row_len, step_dt)
+
+            tail_pass_t = first_pass_t + (row_len - 1) * step_dt
             self.wave_idx += 1
-            self.next_wave_t = tail_pass_t
+            self._target_first_cross_t = tail_pass_t + STREAM_WAVE_GAP
+            max_travel_lead = mid_dist / speed
+            self.next_wave_t = max(t_now, self._target_first_cross_t - max_travel_lead)
             self._rings.append({
                 'x': ring_x,
                 'y': ring_y,
@@ -311,21 +380,44 @@ class StreamSpawner:
             })
             return
 
-        row_lens = [random.randint(3, 8) for _ in rows]
         max_cd = max(r[2] for r in rows)
 
-        # Лидеры всех рядов приходят в cross_pt одновременно:
-        # leader_born_i = t_now + (max_cd - cd_i) / STREAM_SPEED
-        for (pts, total_len, cd, p0, p2), row_len in zip(rows, row_lens):
-            leader_born = t_now + (max_cd - cd) / speed
-            self._schedule_row(pts, total_len, leader_born, row_len)
+        # Базовое время прихода лидеров в точку пересечения.
+        if self._target_first_cross_t is not None:
+            first_cross_t = self._target_first_cross_t
+        else:
+            first_cross_t = t_now + max_cd / speed
 
-        first_cross_t = t_now + max_cd / speed
-        # Последняя сфера самого длинного ряда проходит cross_pt.
-        tail_cross_t = first_cross_t + (max(row_lens) - 1) * step_dt
+        # Выравнивание по ближайшему биту (сдвиг не более одного тика).
+        grid_shift = 0.0
+        if beat_times:
+            nearest = min(beat_times, key=lambda b: abs(b - first_cross_t))
+            if abs(nearest - first_cross_t) <= tick_duration:
+                grid_shift = nearest - first_cross_t
+                first_cross_t = nearest
+
+        # Ограничение снизу: лидеры не рождаются уже внутри экрана.
+        min_first_cross_t = t_now + max_cd / speed
+        if first_cross_t < min_first_cross_t:
+            first_cross_t = min_first_cross_t
+
+        # Лидеры всех рядов приходят в cross_pt одновременно:
+        # leader_born_i = first_cross_t - cd_i / speed.
+        for pts, total_len, cd, p0, p2 in rows:
+            leader_born = first_cross_t - cd / speed
+            self._schedule_row(pts, total_len, leader_born, row_len, step_dt)
+
+        # Последняя сфера ряда проходит cross_pt.
+        tail_cross_t = first_cross_t + (row_len - 1) * step_dt
 
         self.wave_idx += 1
-        self.next_wave_t = tail_cross_t
+        # Лидер следующей волны должен прилететь в кольцо ровно через
+        # STREAM_WAVE_GAP (1.0 с) после хвоста текущей волны.
+        self._target_first_cross_t = tail_cross_t + STREAM_WAVE_GAP
+        # Следующая волна начинает вылетать с краёв с упреждением на
+        # максимальное время подлёта от края экрана.
+        max_travel_lead = max_cd / speed
+        self.next_wave_t = max(t_now, self._target_first_cross_t - max_travel_lead)
         self._rings.append({
             'x': cross_pt[0],
             'y': cross_pt[1],
@@ -334,21 +426,27 @@ class StreamSpawner:
         })
 
     # ------------------------------------------------------------------- update
-    def update(self, now, w, h, map_name, track_title, spawn_sphere_cb):
+    def update(self, now, w, h, map_name, track_title, spawn_sphere_cb,
+               beat_notes=None, tick_duration=None):
         """Планирует волны и спавнёт дозревшие элементы очереди.
 
-        Возвращает True, пока фаза активна (внутри окна или очередь не пуста).
+        beat_notes — нота сетки карты (dict с ключом "tick"), tick_duration —
+        секунд на тик. При передаче волны привязываются к битам карты в
+        _schedule_wave. Возвращает True, пока фаза активна (внутри окна
+        или очередь не пуста).
         """
-        window = self._get_window(map_name, track_title)
+        window = self._get_window(map_name, track_title, now)
         in_window = False
         if window is not None:
             start_t, end_t = window
             if start_t <= now <= end_t:
                 in_window = True
-                if self.next_wave_t == 0.0:
+                # Сброс таймера при входе в (новое) окно трека.
+                if self.next_wave_t == 0.0 or self.next_wave_t < start_t:
                     self.next_wave_t = start_t
+                    self._target_first_cross_t = None
                 while self.next_wave_t <= now:
-                    self._schedule_wave(now, w, h)
+                    self._schedule_wave(now, w, h, beat_notes, tick_duration)
 
         ready = [item for item in self.queue if item['spawn_t'] <= now]
         self.queue = [item for item in self.queue if item['spawn_t'] > now]
